@@ -1,5 +1,5 @@
 /*
- * X Media Tab Restore v1.1.0 — runs in the page (MAIN world) at document_start.
+ * X Media Tab Restore v1.2.0 — runs in the page (MAIN world) at document_start.
  * Reads X's own GraphQL traffic + bundle (no reliance on X's CSS), pulls media +
  * livestreams, and renders its own gallery at /<user>/media.
  * Diagnostics: localStorage.xmrDebug='1' (logging) and __xmrDiag() in the console.
@@ -19,7 +19,7 @@
   };
   let DEBUG = false;
   try { DEBUG = localStorage.getItem('xmrDebug') === '1'; } catch (_) {}
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const LOGBUF = [];
   const T0 = Date.now();
   function rec(level, args) {
@@ -77,7 +77,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   }
   window.__xmrDiag = function () {
     const out = {
-      version: '1.1.0', path: location.pathname, base: S.base, authCaptured: !!S.auth, ct0Cookie: !!getCookie('ct0'),
+      version: '1.2.0', path: location.pathname, base: S.base, authCaptured: !!S.auth, ct0Cookie: !!getCookie('ct0'),
       capturedOps: Object.keys(S.templates), bundleOpsFound: Object.keys(S.ops).length,
       UserMedia: qidOf('UserMedia'), UserTweets: qidOf('UserTweets'), UserByScreenName: qidOf('UserByScreenName'),
       mediaLikeOps: Object.keys(S.ops).filter((n) => /Media|Photo|Video/i.test(n)).slice(0, 20),
@@ -375,14 +375,57 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     return out;
   }
   const isLiveCtx = (ctx) => !!(ctx && ctx.op && /Live/i.test(ctx.op));
-  function processTweet(t, ctx) {
+  // Distinguish the actual author from the profile whose timeline was requested.
+  // Never use the viewer's "retweeted" flag: it can be true on an original.
+  const relatedPost = /^(?:quoted|retweeted|reposted|replied_?to|in_?reply_?to)_?(?:status|tweet|post)(?:_?results?)?$/i;
+  function nonOriginal(node, id) {
+    for (const data of [node, node.legacy, node.details, node.core]) {
+      if (!data) continue;
+      for (const [key, value] of Object.entries(data)) {
+        if (!value || value === '0' || value === 'false') continue;
+        const field = key.replace(/_/g, '').toLowerCase();
+        if (/^is(?:quote(?:status|tweet|post)?|reply|retweet|repost)$/.test(field)) return true;
+        if (/^(?:quoted|retweeted|reposted)(?:status|tweet|post)(?:results?|id(?:str)?)?$/.test(field)) return true;
+        if (/^(?:inreplyto|replyto)(?:(?:status|tweet|post|user)(?:id(?:str)?)?|screenname|id|results?)?$/.test(field)) return true;
+        if (/^conversationid(?:str)?$/.test(field) && /^\d+$/.test(value) && String(value) !== id) return true;
+        if (field === 'referencedtweets' && Array.isArray(value) &&
+            value.some(ref => ['retweeted','replied_to','quoted'].includes(ref.type))) return true;
+      }
+    }
+    return false;
+  }
+  function foreignMedia(m, authorId) {
+    const source = m.source_user_id_str || m.source_user_id || m.sourceUserId || m.additional_media_info?.source_user?.rest_id;
+    return !!source && String(source) !== authorId;
+  }
+  function recordOrigin(p, top, authorId, authorSn, excluded) {
+    // Different timeline endpoints may provide more complete metadata later.
+    const before = gallery?.originals && gallery.user && isOriginal(gallery, p);
+    p.topLevel ||= top;
+    p.explicitId ||= authorId;
+    p.explicitSn ||= authorSn;
+    p.excluded ||= excluded;
+    p.original = !!(p.topLevel && !p.excluded && (p.explicitId || p.explicitSn));
+    if (gallery?.originals && gallery.user && before !== isOriginal(gallery, p) && S.posts.has(p.id)) gallery.recheck = true;
+  }
+  function isOriginal(g, p) {
+    return !!p?.original && (!p.explicitId || p.explicitId === g.user.id) &&
+      (!p.explicitSn || p.explicitSn.toLowerCase() === g.lc);
+  }
+
+  function processTweet(t, ctx, nested) {
     const L = t.legacy;
     const id = String(t.rest_id || L.id_str || '');
     if (!id || !/^\d+$/.test(id)) return { id: null };
     const au = t.core && t.core.user_results && t.core.user_results.result;
-    const authorId = String((au && userIdOf(au)) || L.user_id_str || '');
-    const authorSn = (au && ((au.core && au.core.screen_name) || (au.legacy && au.legacy.screen_name) || au.screen_name)) || '';
-    if (S.posts.has(id)) return { id, authorId, post: null };
+    const authorId = String((au && userIdOf(au)) || L.user_id_str || t.author_id || t.authorId || '');
+    const authorSn = (au && ((au.core && au.core.screen_name) || (au.legacy && au.legacy.screen_name) || au.screen_name || au.screenName || au.handle)) || '';
+    const raw = L.extended_entities?.media || L.entities?.media || t.media_entities2 || [];
+    const excluded = nonOriginal(t, id) || (Array.isArray(raw) && raw.some(m => m && foreignMedia(m, authorId)));
+    if (S.posts.has(id)) {
+      recordOrigin(S.posts.get(id), !nested, authorId, authorSn, excluded);
+      return { id, authorId, post: null };
+    }
     if (L.retweeted_status_result || L.retweeted_status_id_str) return { id, authorId, post: null };
     let media = ((L.extended_entities && L.extended_entities.media) || (L.entities && L.entities.media) || []).map(normMedia).filter(Boolean);
     if (!media.length && Array.isArray(t.media_entities2)) media = t.media_entities2.map(normMedia).filter(Boolean);
@@ -395,6 +438,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const D = t.details || {};
     const text = String((nt && nt.text) || L.full_text || D.full_text || '').replace(/\s*https:\/\/t\.co\/\w+\s*$/g, '').trim();
     const post = { id, big: BigInt(id), authorId, authorSn, ctxUserId: (ctx && ctx.userId) || null, text, media, live, kinds: [...kinds], sensitive: !!L.possibly_sensitive, date: L.created_at || (D.created_at_ms ? new Date(Number(D.created_at_ms)).toISOString() : null) };
+    recordOrigin(post, !nested, authorId, authorSn, excluded);
     S.posts.set(id, post);
     return { id, authorId, post };
   }
@@ -472,13 +516,15 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         const au = (o.core && o.core.user_results && o.core.user_results.result) || (o.author && (o.author.result || o.author)) || (o.user_results && o.user_results.result) || o.user || null;
         r = { media: [], seen: new Set(), live: null, top,
           authorId: String((au && userIdOf(au)) || L.user_id_str || o.author_id || o.authorId || ''),
-          authorSn: (au && ((au.core && au.core.screen_name) || (au.legacy && au.legacy.screen_name) || au.screen_name)) || '',
+          authorSn: (au && ((au.core && au.core.screen_name) || (au.legacy && au.legacy.screen_name) || au.screen_name || au.screenName || au.handle)) || '',
           text: String(L.full_text || (o.details && o.details.full_text) || L.text || o.text || ''),
           date: L.created_at || o.created_at || (o.details && o.details.created_at_ms ? new Date(Number(o.details.created_at_ms)).toISOString() : null) || (o.created_at_ms ? new Date(o.created_at_ms).toString() : null),
           rt: !!(L.retweeted_status_result || L.retweeted_status_id_str) };
         try { if (o.card || o.legacy) r.live = extractBroadcast(o.legacy ? o : { legacy: o, card: o.card }); } catch (_) {}
         found.set(id, r);
       }
+      r.top ||= top;
+      r.excluded ||= nonOriginal(o, id);
       return r;
     };
     const tweetStack = [];
@@ -487,7 +533,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       if (Array.isArray(node)) { for (const c of node) walk(c, depth + 1, nested); return; }
       if (isMediaLike(node)) {
         const cur = tweetStack[tweetStack.length - 1];
-        if (cur) { const m = genericMedia(node); if (m && !cur.seen.has(m.thumb || m.mp4)) { cur.seen.add(m.thumb || m.mp4); cur.media.push(m); } }
+        if (cur) { cur.excluded ||= foreignMedia(node, cur.authorId); const m = genericMedia(node); if (m && !cur.seen.has(m.thumb || m.mp4)) { cur.seen.add(m.thumb || m.mp4); cur.media.push(m); } }
         return;
       }
       const id = tweetIdOf(node);
@@ -499,7 +545,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
           const cur = tweetStack[tweetStack.length - 1];
           const b = cur && !cur.live && /(?:x|twitter)\.com\/i\/broadcasts\/([A-Za-z0-9]+)/.exec(v);
           if (b) cur.live = { id: b[1], url: `https://x.com/i/broadcasts/${b[1]}`, thumb: null, title: '', state: '' };
-        } else if (v && typeof v === 'object') walk(v, depth + 1, nested || k === 'retweeted_status_result' || k === 'quoted_status_result' || k === 'quoted_tweet' || k === 'retweeted_tweet');
+        } else if (v && typeof v === 'object') walk(v, depth + 1, nested || relatedPost.test(k));
       }
       if (pushed) tweetStack.pop();
     })(data, 0, false);
@@ -508,11 +554,16 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       const authorId = r.authorId || (ctx && ctx.userId) || '';
       if (r.top) out.tweets.push({ id, authorId });
       if (!r.live && isLiveCtx(ctx) && r.top) r.live = { id: null, url: null, thumb: null, title: '', state: '' };
-      if (S.posts.has(id) || r.rt || (!r.media.length && !r.live)) continue;
+      if (S.posts.has(id)) {
+        recordOrigin(S.posts.get(id), r.top, r.authorId, r.authorSn, r.excluded);
+        continue;
+      }
+      if (r.rt || (!r.media.length && !r.live)) continue;
       const kinds = new Set(r.media.map((m) => m.type));
       if (r.live) kinds.add('live');
       const post = { id, big: BigInt(id), authorId, authorSn: r.authorSn, ctxUserId: (ctx && ctx.userId) || null, text: r.text.replace(/\s*https:\/\/t\.co\/\w+\s*$/g, '').trim(),
         media: r.media, live: r.live, kinds: [...kinds], sensitive: false, date: r.date };
+      recordOrigin(post, r.top, r.authorId, r.authorSn, r.excluded);
       S.posts.set(id, post);
       out.posts.push(post);
     }
@@ -544,14 +595,14 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       if (!isTweet && (tn === 'User' || /User/.test(tn || '') || node.screen_name || node.screenName || (node.core && node.core.screen_name) || (node.legacy && node.legacy.screen_name))) noteUser(node);
       if (isTweet) {
         try {
-          const r = processTweet(node, ctx);
+          const r = processTweet(node, ctx, !!(f & 2));
           if (r.id && !seen.has(r.id)) { seen.add(r.id); if (!(f & 3)) res.tweets.push({ id: r.id, authorId: r.authorId }); }
           if (r.post) res.newPosts.push(r.post);
         } catch (e) { warn('tweet parse error', e); }
       }
       for (const k in node) {
         const c = node[k];
-        if (c && typeof c === 'object') stack.push([c, (k === 'retweeted_status_result' || k === 'quoted_status_result') ? (f | 2) : f]);
+        if (c && typeof c === 'object') stack.push([c, (isTweet || relatedPost.test(k)) ? (f | 2) : f]);
       }
     }
     try {
@@ -575,7 +626,8 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         }
       }
     }
-    if (res.newPosts.length && gallery) addPosts(gallery, res.newPosts);
+    if (gallery?.recheck) rebuildGallery(gallery);
+    else if (res.newPosts.length && gallery) addPosts(gallery, res.newPosts);
     return res;
   }
 
@@ -1093,6 +1145,40 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     return bar;
   }
 
+  const originalKey = 'xmrOriginalPostsOnly';
+  function originalsToggle(g) {
+    g.originals = false;
+    try { g.originals = localStorage.getItem(originalKey) === '1'; } catch (_) {}
+    const button = h('button', { type: 'button', class: 'xmr-originals', role: 'switch',
+      'aria-checked': String(g.originals), text: 'Original posts only',
+      title: 'Hide replies, reposts, quote posts and media from other accounts',
+      onclick: () => {
+        g.originals = !g.originals;
+        button.setAttribute('aria-checked', String(g.originals));
+        try { localStorage.setItem(originalKey, g.originals ? '1' : '0'); } catch (_) {}
+        g.selected.clear();
+        g.emptyPages = 0;
+        g.scroll.scrollTop = 0;
+        rebuildGallery(g);
+        if (g.user) { refreshStatus(g); pump(g); }
+      } });
+    return h('div', { class: 'xmr-options' }, button);
+  }
+
+  // Rebuild from the cached posts so filters, counts, viewer navigation and
+  // batch downloads all use one set of posts, including after a filter change.
+  function rebuildGallery(g) {
+    g.recheck = false;
+    if (!g.user) return;
+    if (LB.g === g && LB.el?.isConnected && g.originals && LB.items.some(item => !isOriginal(g, item.p))) closeLightbox();
+    g.grid.replaceChildren();
+    g.order.length = 0;
+    g.byId.clear();
+    for (const key of Object.keys(g.counts)) g.counts[key] = 0;
+    for (const id of g.selected) if (g.originals && !isOriginal(g, S.posts.get(id))) g.selected.delete(id);
+    addPosts(g, S.posts.values(), true);
+  }
+
   function mountGallery(sn) {
     unmountGallery();
     log('mount gallery', sn);
@@ -1117,7 +1203,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const dbg = h('button', { class: 'xmr-btn', type: 'button', title: 'Save a debug report (.json) to Downloads — upload it to whoever is helping you fix this', text: 'Debug report', onclick: saveReport });
     g.dbgBtn = dbg;
     const batch = selectionBar(g);
-    const head = h('div', { class: 'xmr-head' }, h('div', { class: 'xmr-top' }, back, h('div', { class: 'xmr-titles' }, g.nameEl, g.subEl), dbg, native, g.selectBtn), chipRow, batch);
+    const head = h('div', { class: 'xmr-head' }, h('div', { class: 'xmr-top' }, back, h('div', { class: 'xmr-titles' }, g.nameEl, g.subEl), dbg, native, g.selectBtn), chipRow, originalsToggle(g), batch);
     g.grid = h('div', { class: 'xmr-grid' });
     g.foot = h('div', { class: 'xmr-foot', 'aria-live': 'polite' });
     g.scroll.append(head, g.grid, g.foot);
@@ -1240,11 +1326,11 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     });
     return a;
   }
-  function addPosts(g, posts) {
+  function addPosts(g, posts, reset = false) {
     if (!g.user) return;
     let added = 0;
     for (const p of posts) {
-      if (g.byId.has(p.id)) continue;
+      if (g.byId.has(p.id) || (g.originals && !isOriginal(g, p))) continue;
       const snOk = (p.authorSn || '').toLowerCase() === g.lc;
       const idOk = p.authorId === g.user.id;
       const ctxOk = p.ctxUserId === g.user.id && (!p.authorId || !p.authorSn || idOk);
@@ -1259,7 +1345,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       for (const k of p.kinds) if (k in g.counts) g.counts[k]++;
       added++;
     }
-    if (added) {
+    if (added || reset) {
       if (g.selecting) g.updateSelection();
       for (const [k, c] of Object.entries(g.chips)) c.n.textContent = g.counts[k] ? String(g.counts[k]) : '';
       g.subEl.textContent = `@${g.user.sn} · Media · ${g.counts.all} posts loaded`;
@@ -1425,6 +1511,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   function lbGo(d) {
     const n = LB.i + d;
     if (n < 0 || n >= LB.items.length) return;
+
     LB.i = n;
     lbRender();
     if (LB.items.length - LB.i < 5 && LB.g) pump(LB.g, true);

@@ -5,7 +5,15 @@
 
 Browse photos, videos, GIFs and livestreams together in one gallery on X profiles. This Chrome extension brings back the classic **Media** tab alongside the separate Photos and Videos tabs. Download photos, videos and GIFs individually or in batches with filenames based on the creator, date and media number.
 
-[Download X Media Tab Restore v1.1.0](https://github.com/SkullRunnerGR/x-media-tab-restore/releases/download/v1.1.0/x-media-tab-restore-v1.1.0.zip)
+[Download X Media Tab Restore v1.2.0](https://github.com/SkullRunnerGR/x-media-tab-restore/releases/download/v1.2.0/x-media-tab-restore-v1.2.0.zip)
+
+## Original posts only
+
+Turn on **Original posts only** below the media filters to hide replies (including thread replies), reposts, quote posts and media credited to other accounts. Posts without a verifiable author are hidden too. The filter relies on the information X provides and cannot detect an uncredited reupload.
+
+The switch starts off. Your browser remembers your choice across profiles on the same site. Switching it clears the current selection and updates the gallery, viewer and download counts.
+
+[See the filter in the gallery](docs/originals.png)
 
 ## Download media
 
@@ -15,7 +23,7 @@ Browse photos, videos, GIFs and livestreams together in one gallery on X profile
 
 Files use the creator's handle and the post's UTC date, for example `AtlasDemo-2026-09-10-2.jpg`. A single download uses the file's position in its post. A batch numbers files in gallery order, starting at 1 for each creator and date. Chrome keeps existing files and adds a suffix if a name is taken.
 
-The extension requests original photos and the highest-bitrate MP4 available from X. Animated GIFs are saved as MP4s. Livestreams and posts without a direct media file remain viewable but cannot be downloaded. **Queued** means Chrome accepted the request. Check Chrome's Downloads page for completion.
+The extension requests original photos and the highest-bitrate MP4 available from X. Animated GIFs are saved as MP4s. Livestreams and posts without a direct media file remain viewable but cannot be downloaded. **Queued** means the extension sent a download request to Chrome. Check Chrome's Downloads page for completion.
 
 ## Screenshots
 
@@ -36,7 +44,7 @@ Captured in Chrome with a demo profile and AI-generated sample images.
 3. Click **Load unpacked** and select the extracted **x-media-tab-restore** folder containing `manifest.json`.
 4. Refresh X, open a profile and select **Media**. You can also go directly to `x.com/username/media`, replacing `username` with the profile handle.
 
-If upgrading, disable the old copy before loading the new folder. Version 1.1.0 uses Chrome's **downloads** permission to save files with custom names.
+If upgrading in place, reload the extension and refresh X. If loading a new folder, disable the older copy first. The extension fetches files from `pbs.twimg.com` and `video.twimg.com` and sets names on local download links to avoid competing with IDM.
 
 ## How it works
 
