@@ -1,8 +1,19 @@
-# X Media Tab Restore
+<p align="center">
+  <img src="docs/logo.png" width="104" height="104" alt="X Media Tab Restore logo">
+</p>
+<h1 align="center">X Media Tab Restore</h1>
 
 Browse photos, videos, GIFs and livestreams together in one gallery on X profiles. This Chrome extension brings back the classic **Media** tab alongside the separate Photos and Videos tabs.
 
 [Download X Media Tab Restore v1.0.10](https://github.com/SkullRunnerGR/x-media-tab-restore/raw/refs/heads/main/x-media-restore-v1.0.10.zip)
+
+## Screenshots
+
+| All media in one gallery | Livestream preview |
+| :---: | :---: |
+| [![Gallery with filters for photos, videos, GIFs and livestreams](docs/gallery.png)](docs/gallery.png) | [![Livestream preview with Watch live and Open post controls](docs/viewer.png)](docs/viewer.png) |
+
+Captured in Chrome with a demo profile and AI-generated sample images.
 
 ## Install in Chrome
 
