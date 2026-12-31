@@ -1,5 +1,5 @@
 /*
- * X Media Tab Restore v1.0.10 — runs in the page (MAIN world) at document_start.
+ * X Media Tab Restore v1.1.0 — runs in the page (MAIN world) at document_start.
  * Reads X's own GraphQL traffic + bundle (no reliance on X's CSS), pulls media +
  * livestreams, and renders its own gallery at /<user>/media.
  * Diagnostics: localStorage.xmrDebug='1' (logging) and __xmrDiag() in the console.
@@ -19,7 +19,7 @@
   };
   let DEBUG = false;
   try { DEBUG = localStorage.getItem('xmrDebug') === '1'; } catch (_) {}
-  const VERSION = '1.0.10';
+  const VERSION = '1.1.0';
   const LOGBUF = [];
   const T0 = Date.now();
   function rec(level, args) {
@@ -77,7 +77,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   }
   window.__xmrDiag = function () {
     const out = {
-      version: '1.0.10', path: location.pathname, base: S.base, authCaptured: !!S.auth, ct0Cookie: !!getCookie('ct0'),
+      version: '1.1.0', path: location.pathname, base: S.base, authCaptured: !!S.auth, ct0Cookie: !!getCookie('ct0'),
       capturedOps: Object.keys(S.templates), bundleOpsFound: Object.keys(S.ops).length,
       UserMedia: qidOf('UserMedia'), UserTweets: qidOf('UserTweets'), UserByScreenName: qidOf('UserByScreenName'),
       mediaLikeOps: Object.keys(S.ops).filter((n) => /Media|Photo|Video/i.test(n)).slice(0, 20),
@@ -1015,6 +1015,84 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   const FILTERS = [['all', 'All'], ['photo', 'Photos'], ['video', 'Videos'], ['gif', 'GIFs'], ['live', 'Livestreams']];
   const alive = (g) => g && g.active && gallery === g;
 
+  function postFiles(g, p) {
+    const creator = p.authorSn || g.sn;
+    let date = Date.parse(p.date);
+    if (!Number.isFinite(date) && /^\d{15,20}$/.test(p.id))
+      date = Number(BigInt(p.id) >> 22n) + 1288834974657;
+    if (!Number.isFinite(date) || !/^[\w]{1,30}$/.test(creator)) return [];
+    const base = creator + '-' + new Date(date).toISOString().slice(0, 10);
+    const files = [];
+    p.media.forEach((m, index) => {
+      const photo = m.type === 'photo';
+      const url = photo ? sized(m.thumb, 'orig') : m.mp4;
+      if (!url || !(photo ? /^https:\/\/pbs\.twimg\.com\/media\//i : /^https:\/\/video\.twimg\.com\/[^?#]+\.mp4(?:\?|$)/i).test(url)) return;
+      files.push({ url, index, type: m.type, base });
+    });
+    return files;
+  }
+
+  function selectionBar(g) {
+    g.selected = new Set();
+    g.selecting = false;
+    const all = h('button', { type: 'button', class: 'xmr-btn', text: 'Select all',
+      title: 'Select all loaded posts matching this filter', onclick: () => {
+        for (const [id, entry] of g.byId) if (eligible(entry).length) g.selected.add(id);
+        g.updateSelection();
+      } });
+    const clear = h('button', { type: 'button', class: 'xmr-btn', text: 'Clear',
+      onclick: () => { g.selected.clear(); g.updateSelection(); } });
+    const save = h('button', { type: 'button', class: 'xmr-btn xmr-primary', 'aria-live': 'polite' });
+    const bar = h('div', { class: 'xmr-batch', hidden: true }, all, clear, save);
+    const eligible = entry => entry.files.filter(f => g.filter === 'all' || f.type === g.filter);
+    g.updateSelection = () => {
+      bar.hidden = !g.selecting;
+      g.selectBtn.textContent = g.selecting ? 'Cancel' : 'Select';
+      g.selectBtn.setAttribute('aria-pressed', String(g.selecting));
+      g.root.classList.toggle('xmr-selecting', g.selecting);
+      const jobs = [], counts = new Map();
+      let available = 0;
+      for (const [id, entry] of g.byId) {
+        const files = eligible(entry);
+        if (files.length) available++;
+        const selected = g.selected.has(id);
+        entry.tile.classList.toggle('xmr-unavailable', !files.length);
+        if (g.selecting) {
+          entry.tile.setAttribute('role', 'checkbox');
+          entry.tile.setAttribute('aria-checked', String(selected));
+          entry.tile.setAttribute('aria-disabled', String(!files.length));
+          if (!files.length) entry.tile.title = 'No downloadable file for this filter';
+          else entry.tile.removeAttribute('title');
+        } else {
+          for (const key of ['role', 'aria-checked', 'aria-disabled', 'title']) entry.tile.removeAttribute(key);
+        }
+      }
+      for (const p of g.order) if (g.selected.has(p.id)) {
+        for (const f of eligible(g.byId.get(p.id))) {
+          const key = f.base.toLowerCase();
+          const number = (counts.get(key) || 0) + 1;
+          counts.set(key, number);
+          jobs.push({url: f.url, stem: f.base + '-' + number});
+        }
+      }
+      all.disabled = available === g.selected.size;
+      clear.disabled = !g.selected.size;
+      if (!save.dataset.busy) {
+        save.textContent = available ? 'Download (' + jobs.length + ')' : 'No files';
+        save.disabled = !jobs.length;
+        save.dataset.xmrFiles = JSON.stringify(jobs);
+      }
+    };
+    save.addEventListener('xmr-finished', g.updateSelection);
+    g.selectBtn = h('button', { class: 'xmr-btn', type: 'button', text: 'Select', 'aria-pressed': 'false',
+      title: 'Select posts for batch download', onclick: () => {
+        g.selecting = !g.selecting;
+        g.selected.clear();
+        g.updateSelection();
+      } });
+    return bar;
+  }
+
   function mountGallery(sn) {
     unmountGallery();
     log('mount gallery', sn);
@@ -1038,7 +1116,8 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       }));
     const dbg = h('button', { class: 'xmr-btn', type: 'button', title: 'Save a debug report (.json) to Downloads — upload it to whoever is helping you fix this', text: 'Debug report', onclick: saveReport });
     g.dbgBtn = dbg;
-    const head = h('div', { class: 'xmr-head' }, h('div', { class: 'xmr-top' }, back, h('div', { class: 'xmr-titles' }, g.nameEl, g.subEl), dbg, native), chipRow);
+    const batch = selectionBar(g);
+    const head = h('div', { class: 'xmr-head' }, h('div', { class: 'xmr-top' }, back, h('div', { class: 'xmr-titles' }, g.nameEl, g.subEl), dbg, native, g.selectBtn), chipRow, batch);
     g.grid = h('div', { class: 'xmr-grid' });
     g.foot = h('div', { class: 'xmr-foot', 'aria-live': 'polite' });
     g.scroll.append(head, g.grid, g.foot);
@@ -1088,6 +1167,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   }
   function setFilter(g, k) {
     g.filter = k;
+    if (g.selecting) { g.selected.clear(); g.updateSelection(); }
     g.root.setAttribute('data-filter', k);
     for (const [key, c] of Object.entries(g.chips)) c.b.setAttribute('aria-pressed', key === k ? 'true' : 'false');
     g.emptyPages = 0;
@@ -1143,7 +1223,17 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     if (first && first.type === 'video') a.append(h('span', { class: 'xmr-badge xmr-bl' }, svg(ICON.play), first.duration ? fmtDur(first.duration) : ''));
     else if (first && first.type === 'gif') a.append(h('span', { class: 'xmr-badge xmr-bl', text: 'GIF' }));
     if (p.media.length > 1) a.append(h('span', { class: 'xmr-badge xmr-tr' }, svg(ICON.multi), String(p.media.length)));
+    a.addEventListener('keydown', e => {
+      if (g.selecting && e.key === ' ') { e.preventDefault(); a.click(); }
+    });
     a.addEventListener('click', (e) => {
+      if (g.selecting) {
+        e.preventDefault(); e.stopPropagation();
+        if (a.getAttribute('aria-disabled') === 'true') return;
+        if (g.selected.has(p.id)) g.selected.delete(p.id); else g.selected.add(p.id);
+        g.updateSelection();
+        return;
+      }
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault(); e.stopPropagation();
       openLightbox(g, p);
@@ -1164,12 +1254,13 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       const tile = makeTile(g, p);
       g.grid.insertBefore(tile, g.order[lo] ? g.byId.get(g.order[lo].id).tile : null);
       g.order.splice(lo, 0, p);
-      g.byId.set(p.id, { post: p, tile });
+      g.byId.set(p.id, { post: p, tile, files: postFiles(g, p) });
       g.counts.all++;
       for (const k of p.kinds) if (k in g.counts) g.counts[k]++;
       added++;
     }
     if (added) {
+      if (g.selecting) g.updateSelection();
       for (const [k, c] of Object.entries(g.chips)) c.n.textContent = g.counts[k] ? String(g.counts[k]) : '';
       g.subEl.textContent = `@${g.user.sn} · Media · ${g.counts.all} posts loaded`;
     }
@@ -1295,7 +1386,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const items = [];
     for (const p of g.order) {
       if (!matches(p, g.filter) && p !== post) continue;
-      p.media.forEach((m) => items.push({ p, m }));
+      p.media.forEach((m, index) => items.push({ p, m, index }));
       if (p.live) items.push({ p, live: p.live });
     }
     LB.items = items;
@@ -1367,12 +1458,16 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     LB.next.toggleAttribute('disabled', LB.i >= LB.items.length - 1);
     const p = it.p;
     const sn = p.authorSn || (LB.g && LB.g.sn) || '';
+    const file = LB.g.byId.get(p.id)?.files.find(f => f.index === it.index);
+    const download = file ? h('button', { type: 'button', class: 'xmr-btn xmr-download',
+      text: 'Download', 'aria-live': 'polite', title: file.base + '-' + (file.index + 1),
+      'data-xmr-files': JSON.stringify([{url: file.url, stem: file.base + '-' + (file.index + 1)}]) }) : null;
     LB.cap.textContent = '';
     LB.cap.append(
       h('div', { style: 'flex:1;min-width:0' },
         h('div', { class: 'xmr-lb-meta', text: `@${sn}${p.date ? ' · ' + fmtDate(p.date) : ''} · ${LB.i + 1} / ${LB.items.length}` }),
         h('div', { class: 'xmr-lb-text', text: p.text })),
-      h('div', { class: 'xmr-lb-actions' }, h('a', { class: 'xmr-btn', href: `/${sn}/status/${p.id}`, target: '_blank', rel: 'noopener', text: 'Open post ↗' })));
+      h('div', { class: 'xmr-lb-actions' }, download, h('a', { class: 'xmr-btn', href: `/${sn}/status/${p.id}`, target: '_blank', rel: 'noopener', text: 'Open post ↗' })));
   }
 
   // ------------------------------------------------- routing / Media tab

@@ -3,9 +3,19 @@
 </p>
 <h1 align="center">X Media Tab Restore</h1>
 
-Browse photos, videos, GIFs and livestreams together in one gallery on X profiles. This Chrome extension brings back the classic **Media** tab alongside the separate Photos and Videos tabs.
+Browse photos, videos, GIFs and livestreams together in one gallery on X profiles. This Chrome extension brings back the classic **Media** tab alongside the separate Photos and Videos tabs. Download photos, videos and GIFs individually or in batches with filenames based on the creator, date and media number.
 
-[Download X Media Tab Restore v1.0.10](https://github.com/SkullRunnerGR/x-media-tab-restore/raw/refs/heads/main/x-media-restore-v1.0.10.zip)
+[Download X Media Tab Restore v1.1.0](https://github.com/SkullRunnerGR/x-media-tab-restore/releases/download/v1.1.0/x-media-tab-restore-v1.1.0.zip)
+
+## Download media
+
+- **One file** — Open a post, move to the photo, video or GIF you want, and click **Download**.
+- **Several files** — Click **Select**, choose posts or **Select all**, then click **Download (N)**. The number counts files. **Select all** covers the posts currently loaded. Scroll first to load more.
+- **One media type** — Choose a filter before selecting posts. For example, **Videos** skips photos in mixed posts. Changing filters clears the selection.
+
+Files use the creator's handle and the post's UTC date, for example `AtlasDemo-2026-09-10-2.jpg`. A single download uses the file's position in its post. A batch numbers files in gallery order, starting at 1 for each creator and date. Chrome keeps existing files and adds a suffix if a name is taken.
+
+The extension requests original photos and the highest-bitrate MP4 available from X. Animated GIFs are saved as MP4s. Livestreams and posts without a direct media file remain viewable but cannot be downloaded. **Queued** means Chrome accepted the request. Check Chrome's Downloads page for completion.
 
 ## Screenshots
 
@@ -13,14 +23,20 @@ Browse photos, videos, GIFs and livestreams together in one gallery on X profile
 | :---: | :---: |
 | [![Gallery with filters for photos, videos, GIFs and livestreams](docs/gallery.png)](docs/gallery.png) | [![Livestream preview with Watch live and Open post controls](docs/viewer.png)](docs/viewer.png) |
 
+| Batch selection | Single download |
+| :---: | :---: |
+| [![Four files selected in the gallery](docs/batch.png)](docs/batch.png) | [![Download button in the photo viewer](docs/download.png)](docs/download.png) |
+
 Captured in Chrome with a demo profile and AI-generated sample images.
 
 ## Install in Chrome
 
 1. Download the ZIP above and extract it to a folder you can keep.
 2. Open `chrome://extensions` and enable **Developer mode**.
-3. Click **Load unpacked** and select the extracted **x-media-restore** folder containing `manifest.json`.
+3. Click **Load unpacked** and select the extracted **x-media-tab-restore** folder containing `manifest.json`.
 4. Refresh X, open a profile and select **Media**. You can also go directly to `x.com/username/media`, replacing `username` with the profile handle.
+
+If upgrading, disable the old copy before loading the new folder. Version 1.1.0 uses Chrome's **downloads** permission to save files with custom names.
 
 ## How it works
 
