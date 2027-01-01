@@ -5,11 +5,15 @@
 
 Browse photos, videos, GIFs and livestreams together in one gallery on X profiles. This Chrome extension brings back the classic **Media** tab alongside the separate Photos and Videos tabs. Download photos, videos and GIFs individually or in batches with filenames based on the creator, date and media number.
 
-[Download X Media Tab Restore v1.3.3](x-media-tab-restore-v1.3.3.zip)
+[Download X Media Tab Restore v1.4.0](x-media-tab-restore-v1.4.0.zip)
+
+## Gallery controls
+
+Choose a media tab to filter the grid. The blue underline marks the active filter, and the numbers show how many loaded posts match. **Select** opens batch controls. The **•••** menu contains **X’s view** and **Debug report**.
 
 ## View photos and videos
 
-Turn on **X photo viewer** to open gallery photos directly in X’s native photo popup in the current tab. Use Back to return to your place in the gallery. If X does not open its popup, the extension displays the same photo in its viewer. Leave it off to browse with the extension’s viewer. **View photo on X** opens the selected photo, including the second or later image in a post. **Open post** takes you to the conversation.
+Turn on **X photo viewer** to open gallery photos directly in X’s native photo popup in the current tab. Use Back to return to your place in the gallery. If X does not open its popup, the extension displays the same photo in its viewer. Leave it off to browse with the extension’s viewer. The expand icon (**View photo on X**) opens the selected photo, including the second or later image in a post. The external link icon (**Open post**) takes you to the conversation.
 
 The extension starts at 25% volume and shares your volume and mute choices across X tabs, including the feed and gallery. Chrome stores these two settings locally in your browser profile and restores them after restart. GIFs stay silent. Click a caption mention to visit that profile. **Like** and **Bookmark** act on the displayed post using your X session. Click **Liked** or **Saved** to undo. If X does not expose or confirm an action, check the post on X.
 

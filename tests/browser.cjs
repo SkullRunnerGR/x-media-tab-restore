@@ -174,13 +174,23 @@ const server = https.createServer({cert,key},(req,res)=>{
     const tiles=page.locator('.xmr-tile');
     const originals=page.getByRole('switch',{name:'Original posts only'});
     await tiles.nth(9).waitFor();
+    await btn('More options').click();
+    await btn('Debug report').waitFor();
+    await btn("X's view").waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await btn('More options').getAttribute('aria-expanded'),'false');
+    for (const width of [320,390,540,600]) {
+      await page.setViewportSize({width,height:700});
+      assert.ok(await page.locator('.xmr-head').evaluate(head=>[head,...head.children].every(el=>el.scrollWidth<=el.clientWidth+1)));
+    }
+    console.log('Responsive controls and keyboard menu passed');
     assert.equal(await originals.isChecked(),false);
     await btn('Select').click();
     await btn('Select all').click();
     await originals.click();
     await btn('Download (0)').waitFor();
     assert.equal(await tiles.count(),3);
-    assert.equal(await page.locator('.xmr-chip').first().innerText(),'All3');
+    assert.equal(await page.locator('.xmr-chip').first().textContent(),'All3');
     await btn('Cancel').click();
     await originals.click();
     assert.equal(await tiles.count(),10);

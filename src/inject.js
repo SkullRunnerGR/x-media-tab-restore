@@ -1,5 +1,5 @@
 /*
- * X Media Tab Restore v1.3.3 — runs in the page (MAIN world) at document_start.
+ * X Media Tab Restore v1.4.0 — runs in the page (MAIN world) at document_start.
  * Reads X's own GraphQL traffic + bundle (no reliance on X's CSS), pulls media +
  * livestreams, and renders its own gallery at /<user>/media.
  * Diagnostics: localStorage.xmrDebug='1' (logging) and __xmrDiag() in the console.
@@ -18,7 +18,7 @@
   };
   let DEBUG = false;
   try { DEBUG = localStorage.getItem('xmrDebug') === '1'; } catch (_) {}
-  const VERSION = '1.3.3';
+  const VERSION = '1.4.0';
   const LOGBUF = [];
   const T0 = Date.now();
   function rec(level, args) {
@@ -76,7 +76,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   }
   window.__xmrDiag = function () {
     const out = {
-      version: '1.3.3', path: location.pathname, base: S.base, authCaptured: !!S.auth, ct0Cookie: !!getCookie('ct0'),
+      version: '1.4.0', path: location.pathname, base: S.base, authCaptured: !!S.auth, ct0Cookie: !!getCookie('ct0'),
       capturedOps: Object.keys(S.templates), bundleOpsFound: Object.keys(S.ops).length,
       UserMedia: qidOf('UserMedia'), UserTweets: qidOf('UserTweets'), UserByScreenName: qidOf('UserByScreenName'),
       mediaLikeOps: Object.keys(S.ops).filter((n) => /Media|Photo|Video/i.test(n)).slice(0, 20),
@@ -1079,7 +1079,8 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     set('--xmr-bg', `rgb(${n[0]}, ${n[1]}, ${n[2]})`);
     set('--xmr-head-bg', `rgba(${n[0]}, ${n[1]}, ${n[2]}, 0.85)`);
     set('--xmr-fg', dark ? '#e7e9ea' : '#0f1419');
-    set('--xmr-muted', dark ? '#71767b' : '#536471');
+    root.dataset.theme = dark ? 'dark' : 'light';
+    set('--xmr-muted', dark ? '#99a5b1' : '#566572');
     set('--xmr-border', dark ? '#2f3336' : '#eff3f4');
     set('--xmr-border-strong', dark ? '#536471' : '#cfd9de');
     set('--xmr-hover', dark ? 'rgba(231,233,234,0.1)' : 'rgba(15,20,25,0.1)');
@@ -1112,6 +1113,31 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     return files;
   }
 
+  const glyphs = {
+    all:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+    photo:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2Z M3 17l5-5 4 4 4-5 5 6 M8 8h.5',
+    video:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M10 8.5v7l5.5-3.5Z',
+    live:'M12 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 1 1 0-5 M7.5 7.5a6.4 6.4 0 0 0 0 9 M16.5 7.5a6.4 6.4 0 0 1 0 9 M5 5a10 10 0 0 0 0 14 M19 5a10 10 0 0 1 0 14',
+    gif:'M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Z M9 9H6v6h3v-3H8 M12 9v6 M15 15V9h3 M15 12h2',
+    select:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2Z M7 12l3.5 3.5L17 9',
+    more:'M5 12h.1 M12 12h.1 M19 12h.1',
+    debug:'M7 8h10v7a5 5 0 0 1-10 0z M9 8V6a3 3 0 0 1 6 0v2 M3 7l4 4 M17 11l4-4 M3 14h4 M17 14h4 M4 21l4-4 M16 17l4 4 M12 12v7',
+    external:'M14 4h6v6 M20 4l-10 10 M10 5H5q-1 0-1 1v13q0 1 1 1h13q1 0 1-1v-5',
+    liked:'M12 21 3.7 13C-2 7 6 0 12 6.6 18 0 26 7 20.3 13Z',
+    saved:'M6 3h12q1 0 1 1v17l-7-4.5L5 21V4q0-1 1-1Z',
+    expand:'M3 9V4h5 M16 4h5v5 M21 15v5h-5 M8 20H3v-5',
+  };
+  function glyph(name) {
+    const icon = svg(glyphs[name]);
+    icon.setAttribute('class','xmr-glyph');
+    icon.firstChild.setAttribute('fill','none');
+    icon.setAttribute('stroke','currentColor');
+    icon.setAttribute('stroke-width',name === 'more' ? '3.5' : '1.8');
+    icon.setAttribute('stroke-linecap','round');
+    icon.setAttribute('stroke-linejoin','round');
+    return icon;
+  }
+
   function selectionBar(g) {
     g.selected = new Set();
     g.selecting = false;
@@ -1127,7 +1153,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const eligible = entry => entry.files.filter(f => g.filter === 'all' || f.type === g.filter);
     g.updateSelection = () => {
       bar.hidden = !g.selecting;
-      g.selectBtn.textContent = g.selecting ? 'Cancel' : 'Select';
+      g.selectBtn.lastChild.textContent = g.selecting ? 'Cancel' : 'Select';
       g.selectBtn.setAttribute('aria-pressed', String(g.selecting));
       g.root.classList.toggle('xmr-selecting', g.selecting);
       const jobs = [], counts = new Map();
@@ -1170,6 +1196,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         g.selected.clear();
         g.updateSelection();
       } });
+    g.selectBtn.prepend(glyph('select'));
     return bar;
   }
 
@@ -1241,14 +1268,34 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const chipRow = h('div', { class: 'xmr-chips', role: 'toolbar', 'aria-label': 'Filter media' },
       FILTERS.map(([k, label]) => {
         const n = h('span', { class: 'xmr-n', text: '' });
-        const b = h('button', { class: 'xmr-chip', type: 'button', 'aria-pressed': k === 'all' ? 'true' : 'false', onclick: () => setFilter(g, k) }, label, n);
+        const b = h('button', { class: 'xmr-chip', type: 'button', 'aria-pressed': k === 'all' ? 'true' : 'false', onclick: () => setFilter(g, k) }, glyph(k), label, n);
         g.chips[k] = { b, n };
         return b;
       }));
     const dbg = h('button', { class: 'xmr-btn', type: 'button', title: 'Save a debug report (.json) to Downloads — upload it to whoever is helping you fix this', text: 'Debug report', onclick: saveReport });
+    native.prepend(glyph('all'));
+    dbg.prepend(glyph('debug'));
+    const more = h('button', {class:'xmr-icon-btn xmr-more', type:'button',
+      title:'More options', 'aria-label':'More options', 'aria-expanded':'false'}, glyph('more'));
+    const panel = h('div', {class:'xmr-panel', hidden:true}, native, dbg);
+    const menu = h('div', {class:'xmr-menu'}, more, panel);
+    const toggle = open => {
+      panel.hidden = !open;
+      more.setAttribute('aria-expanded',String(open));
+    };
+    more.addEventListener('click', () => toggle(panel.hidden));
+    panel.addEventListener('click', () => toggle(false));
+    menu.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !panel.hidden) {
+        e.stopPropagation();
+        toggle(false);
+        more.focus();
+      }
+    });
+    menu.addEventListener('focusout', e => { if (!menu.contains(e.relatedTarget)) toggle(false); });
     g.dbgBtn = dbg;
     const batch = selectionBar(g);
-    const head = h('div', { class: 'xmr-head' }, h('div', { class: 'xmr-top' }, back, h('div', { class: 'xmr-titles' }, g.nameEl, g.subEl), dbg, native, g.selectBtn), chipRow, originalsToggle(g), batch);
+    const head = h('div', { class: 'xmr-head' }, h('div', { class: 'xmr-top' }, back, h('div', { class: 'xmr-titles' }, g.nameEl, g.subEl), g.selectBtn, menu), chipRow, originalsToggle(g), batch);
     g.grid = h('div', { class: 'xmr-grid' });
     g.foot = h('div', { class: 'xmr-foot', 'aria-live': 'polite' });
     g.scroll.append(head, g.grid, g.foot);
@@ -1327,7 +1374,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   }
   function refreshStatus(g) {
     if (!alive(g) || g.loading) return;
-    if (g.dbgBtn) g.dbgBtn.style.borderColor = g.sources.some((x) => x.failed) || LOGBUF.some((l) => l.level === 'error') ? '#f4212e' : '';
+    if (g.dbgBtn) g.dbgBtn.closest('.xmr-menu').classList.toggle('xmr-warning', g.sources.some(x => x.failed));
     const visible = g.counts[g.filter];
     const live = g.sources.filter((s) => !s.done && !s.failed);
     const failed = g.sources.filter((s) => s.failed);
@@ -1409,7 +1456,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     if (added || reset) {
       if (g.selecting) g.updateSelection();
       for (const [k, c] of Object.entries(g.chips)) c.n.textContent = g.counts[k] ? String(g.counts[k]) : '';
-      g.subEl.textContent = `@${g.user.sn} · Media · ${g.counts.all} posts loaded`;
+      g.subEl.textContent = `@${g.user.sn} · Media`;
     }
   }
 
@@ -1610,9 +1657,10 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       LB.next = h('button', { class: 'xmr-icon-btn xmr-lb-next', type: 'button', 'aria-label': 'Next', onclick: () => lbGo(1) }, svg(ICON.next));
       LB.stage.append(LB.prev, LB.next);
       LB.cap = h('div', { class: 'xmr-lb-cap' });
-      LB.el = h('div', { class: 'xmr-lb', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Media viewer' },
+      LB.count = h('div',{class:'xmr-position','aria-live':'polite'});
+      LB.el = h('dialog', { class: 'xmr-lb', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Media viewer' },
         h('button', { class: 'xmr-icon-btn xmr-lb-close', type: 'button', 'aria-label': 'Close', onclick: closeLightbox }, svg(ICON.close)),
-        LB.stage, LB.cap);
+        LB.count, LB.stage, LB.cap);
       LB.stage.addEventListener('click', (e) => { if (e.target === LB.stage) closeLightbox(); });
       LB.onKey = (e) => {
         if (!LB.el || !LB.el.isConnected) return;
@@ -1624,6 +1672,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       };
     }
     document.body.appendChild(LB.el);
+    LB.el.showModal();
     window.addEventListener('keydown', LB.onKey, true);
     lbRender();
     LB.el.querySelector('.xmr-lb-close').focus();
@@ -1631,6 +1680,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   function closeLightbox() {
     if (!LB.el || !LB.el.isConnected) return;
     LB.stage.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch (_) {} });
+    LB.el.close();
     LB.el.remove();
     window.removeEventListener('keydown', LB.onKey, true);
   }
@@ -1660,7 +1710,8 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const button = h('button', {type:'button', class:'xmr-btn xmr-react', 'data-action':key});
     function paint() {
       button.disabled = !!p[pending];
-      button.textContent = p[pending] ? '…' : p[key] ? active : label;
+      button.setAttribute('aria-label', p[pending] ? 'Updating' : p[key] ? active : label);
+      button.replaceChildren(glyph(key));
       button.setAttribute('aria-pressed',String(!!p[key]));
       button.title = p[key] ? (key === 'liked' ? 'Unlike' : 'Remove bookmark') : label;
     }
@@ -1695,7 +1746,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
           const next = LB.cap.querySelector('[data-action="' + key + '"]');
           if (next) {
             next.disabled = false;
-            next.textContent = button.textContent;
+            next.setAttribute('aria-label',button.getAttribute('aria-label'));
             next.title = button.title;
             next.setAttribute('aria-pressed',String(!!p[key]));
           }
@@ -1745,18 +1796,19 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       text: 'Download', 'aria-live': 'polite', title: file.base + '-' + (file.index + 1),
       'data-xmr-files': JSON.stringify([{url: file.url, stem: file.base + '-' + (file.index + 1)}]) }) : null;
     const status = h('div', {class:'xmr-action-msg', role:'status'});
-    const nativePhoto = it.m?.type === 'photo' ? h('a', {class:'xmr-btn',
+    const nativePhoto = it.m?.type === 'photo' ? h('a', {class:'xmr-btn xmr-action',
       href:'/' + sn + '/status/' + p.id + '/photo/' + (it.index + 1),
-      onclick:e => openNativePhoto(e, LB.g, p, it.index), text:'View photo on X'}) : null;
+      onclick:e => openNativePhoto(e, LB.g, p, it.index), title:'View photo on X', 'aria-label':'View photo on X'},glyph('expand')) : null;
+    LB.count.textContent = (LB.i + 1) + ' / ' + LB.items.length;
     LB.cap.textContent = '';
     LB.cap.append(
-      h('div', { style: 'flex:1;min-width:0' },
-        h('div', { class: 'xmr-lb-meta', text: `@${sn}${p.date ? ' · ' + fmtDate(p.date) : ''} · ${LB.i + 1} / ${LB.items.length}` }),
+      h('div', {class:'xmr-copy'},
+        h('div', {class:'xmr-lb-meta'}, h('strong',{text:'@'+sn}), p.date ? ' · ' + fmtDate(p.date) : ''),
         caption(p.text), status),
       h('div', { class: 'xmr-lb-actions' },
         reaction(p, 'liked','Like','Liked','FavoriteTweet','UnfavoriteTweet',status),
         reaction(p, 'saved','Bookmark','Saved','CreateBookmark','DeleteBookmark',status),
-        download, nativePhoto, h('a', { class: 'xmr-btn', href: `/${sn}/status/${p.id}`, target: '_blank', rel: 'noopener', text: 'Open post ↗' })));
+        nativePhoto, h('a', { class:'xmr-btn xmr-action', href: `/${sn}/status/${p.id}`, target:'_blank', rel:'noopener', 'aria-label':'Open post', title:'Open post' },glyph('external')), download));
   }
 
   // ------------------------------------------------- routing / Media tab
