@@ -1,0 +1,37 @@
+name: Publish v1.4.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v1.4.0.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.event.before == '0e5e94788da9e67a8d4c277cfed405b063043e9c'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the package and publish v1.4.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          file=x-media-tab-restore-v1.4.0.zip
+          curl -fsSL --retry 2 "https://raw.githubusercontent.com/$GH_REPO/0e5e94788da9e67a8d4c277cfed405b063043e9c/$file" -o "$file"
+          echo "25aacca8341c47018d5d593d8b39410e24e6c9216c8cb8bc401410b01e6a7732  $file" | sha256sum --check
+          cat > notes.md <<'END'
+          ## Redesigned gallery and media viewer
+
+          - Switch media types with icon tabs, counts and a blue underline. Use **Select** for batch downloads.
+          - Find **X’s view** and **Debug report** in the **•••** menu.
+          - Browse a responsive grid with rounded thumbnails, clearer selection marks and media badges.
+          - See your position in the viewer and use compact controls for likes, bookmarks, downloads and opening posts.
+
+          Tested in isolated Chrome with demo posts, including narrow windows, keyboard navigation, downloads, volume persistence and scroll recovery. No new permissions are required.
+
+          ## Install or upgrade
+
+          Download **x-media-tab-restore-v1.4.0.zip** from Assets and extract it. For an upgrade, replace the files in your existing extension folder, click **Reload** in `chrome://extensions`, and refresh X. For a new installation, enable **Developer mode**, click **Load unpacked**, and select the extracted folder containing `manifest.json`.
+          END
+          gh release create v1.4.0 "$file" --target 0e5e94788da9e67a8d4c277cfed405b063043e9c --latest --title 'X Media Tab Restore v1.4.0 — Redesigned gallery and viewer' --notes-file notes.md
