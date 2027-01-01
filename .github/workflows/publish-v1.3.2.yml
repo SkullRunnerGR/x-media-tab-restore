@@ -1,0 +1,37 @@
+name: Publish v1.3.2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v1.3.2.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.event.before == '3267124c11b900ee445ddc3365d445ff63986ac5'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the package and publish v1.3.2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          file=x-media-tab-restore-v1.3.2.zip
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/$file?ref=3267124c11b900ee445ddc3365d445ff63986ac5" > "$file"
+          echo "40461b97c1eec776cae1bf68b20ca077e18eed9704c706643d42e9e3fd50ce3f  $file" | sha256sum --check
+          cat > notes.md <<'END'
+          ## What’s new since v1.2.0
+          
+          - Download photos, videos and GIFs from posts in For You, Following, profiles and threads. The arrow saves available files with creator, date and media number.
+          - Turn on **X photo viewer** to open the selected photo in X’s popup in the current tab. Back returns to the gallery. The extension viewer takes over if X’s popup does not open.
+          - Volume and mute settings now follow you across X tabs and browser restarts. The new storage permission saves these settings locally.
+          - Follow caption mentions and use Like and Bookmark in the extension viewer when supported by X.
+          - The gallery loads as you scroll, preserves your position on retry and pauses when X rate-limits requests.
+          - Downloads handle missing video details, mixed posts and unavailable original photos more reliably.
+          
+          ## Install or upgrade
+          
+          Download **x-media-tab-restore-v1.3.2.zip** under Assets and extract it. Open `chrome://extensions` and enable **Developer mode**. Choose **Load unpacked** and select the folder containing `manifest.json`. To upgrade, replace the files in the existing extension folder and click **Reload**. Refresh open X tabs.
+          END
+          gh release create v1.3.2 "$file" --target 3267124c11b900ee445ddc3365d445ff63986ac5 --latest --title 'X Media Tab Restore v1.3.2' --notes-file notes.md
