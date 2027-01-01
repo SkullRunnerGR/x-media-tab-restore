@@ -67,6 +67,16 @@ const server = https.createServer({cert,key},(req,res)=>{
     return;
   }
   if(op==='UserMedia' || op.startsWith('User') && op.endsWith('Timeline')) pages.push(req.url);
+  if(req.url==='/DemoCreator/media?cold'){
+    res.setHeader('content-type','text/html');
+    return res.end('<!doctype html><body><script>fetch("/i/api/graphql/abcdefghijklmnopqrstuv/UserByScreenName")</script>');
+  }
+  if(req.headers.referer?.endsWith('?cold')){
+    res.setHeader('content-type','application/json');
+    if(op==='UserByScreenName') return res.end(JSON.stringify({data:{user}}));
+    const first=op==='UserPhotoTimeline';
+    return res.end(JSON.stringify({data:{user,posts:[posts[first ? 0 : 1]]}}));
+  }
   if(req.url==='/DemoCreator/media?stress'){
     res.setHeader('content-type','text/html');
     return res.end('<!doctype html><body><script>fetch("/i/api/graphql/abcdefghijklmnopqrstuv/UserMedia?variables='+
@@ -150,6 +160,15 @@ const server = https.createServer({cert,key},(req,res)=>{
     page.on('pageerror',e=>console.log(e.message));
     const cdp=await context.newCDPSession(page);
     await cdp.send('Browser.setDownloadBehavior',{behavior:'default'});
+    // On a cold profile the gallery mounts before the first media response.
+    // Both initial and subsequent responses must render even at scrollTop 0.
+    await page.goto('https://x.com/DemoCreator/media?cold');
+    await page.locator('.xmr-tile').first().waitFor({timeout:4500});
+    assert.equal(await page.locator('.xmr-scroll').evaluate(el=>el.scrollTop),0);
+    await page.evaluate(()=>fetch('/i/api/graphql/abcdefghijklmnopqrstuv/UserVideoTimeline').then(r=>r.json()));
+    await page.locator('.xmr-tile').nth(1).waitFor();
+    assert.equal(await page.locator('.xmr-scroll').evaluate(el=>el.scrollTop),0);
+    console.log('Cold gallery and late media at scrollTop 0 passed');
     await page.goto('https://x.com/DemoCreator/media');
     const btn=name=>page.getByRole('button',{name,exact:true});
     const tiles=page.locator('.xmr-tile');

@@ -1,5 +1,5 @@
 /*
- * X Media Tab Restore v1.3.2 — runs in the page (MAIN world) at document_start.
+ * X Media Tab Restore v1.3.3 — runs in the page (MAIN world) at document_start.
  * Reads X's own GraphQL traffic + bundle (no reliance on X's CSS), pulls media +
  * livestreams, and renders its own gallery at /<user>/media.
  * Diagnostics: localStorage.xmrDebug='1' (logging) and __xmrDiag() in the console.
@@ -18,7 +18,7 @@
   };
   let DEBUG = false;
   try { DEBUG = localStorage.getItem('xmrDebug') === '1'; } catch (_) {}
-  const VERSION = '1.3.2';
+  const VERSION = '1.3.3';
   const LOGBUF = [];
   const T0 = Date.now();
   function rec(level, args) {
@@ -76,7 +76,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   }
   window.__xmrDiag = function () {
     const out = {
-      version: '1.3.2', path: location.pathname, base: S.base, authCaptured: !!S.auth, ct0Cookie: !!getCookie('ct0'),
+      version: '1.3.3', path: location.pathname, base: S.base, authCaptured: !!S.auth, ct0Cookie: !!getCookie('ct0'),
       capturedOps: Object.keys(S.templates), bundleOpsFound: Object.keys(S.ops).length,
       UserMedia: qidOf('UserMedia'), UserTweets: qidOf('UserTweets'), UserByScreenName: qidOf('UserByScreenName'),
       mediaLikeOps: Object.keys(S.ops).filter((n) => /Media|Photo|Video/i.test(n)).slice(0, 20),
@@ -659,9 +659,15 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     if (gallery?.user && (gallery.recheck || res.newPosts.length)) {
       const g = gallery;
       const top = g.scroll.scrollTop;
-      const anchor = top > 0 && !g.photo && document.elementFromPoint(
-        g.root.getBoundingClientRect().left + 30, g.grid.previousElementSibling.getBoundingClientRect().bottom + 24
-      )?.closest('.xmr-tile');
+      // On a cold load (or behind the photo viewer) there is no visible
+      // tile to anchor. Always render the response in that case.
+      let anchor = null;
+      if (top > 0 && !g.photo) {
+        anchor = document.elementFromPoint(
+          g.root.getBoundingClientRect().left + 30,
+          g.grid.previousElementSibling.getBoundingClientRect().bottom + 24
+        )?.closest('.xmr-tile');
+      }
       const y = anchor?.getBoundingClientRect().top;
       if (g.recheck) rebuildGallery(g);
       else addPosts(g, res.newPosts);
