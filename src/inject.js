@@ -1,5 +1,5 @@
 /*
- * X Media Tab Restore v1.2.0 — runs in the page (MAIN world) at document_start.
+ * X Media Tab Restore v1.3.2 — runs in the page (MAIN world) at document_start.
  * Reads X's own GraphQL traffic + bundle (no reliance on X's CSS), pulls media +
  * livestreams, and renders its own gallery at /<user>/media.
  * Diagnostics: localStorage.xmrDebug='1' (logging) and __xmrDiag() in the console.
@@ -14,12 +14,11 @@
     addMediaTab: true,
     scanPostsForLivestreams: true,
     blurSensitive: false,
-    requestDelayMs: 250,
-    maxEmptyPages: 6,
+    requestDelayMs: 1800,
   };
   let DEBUG = false;
   try { DEBUG = localStorage.getItem('xmrDebug') === '1'; } catch (_) {}
-  const VERSION = '1.2.0';
+  const VERSION = '1.3.2';
   const LOGBUF = [];
   const T0 = Date.now();
   function rec(level, args) {
@@ -77,7 +76,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   }
   window.__xmrDiag = function () {
     const out = {
-      version: '1.2.0', path: location.pathname, base: S.base, authCaptured: !!S.auth, ct0Cookie: !!getCookie('ct0'),
+      version: '1.3.2', path: location.pathname, base: S.base, authCaptured: !!S.auth, ct0Cookie: !!getCookie('ct0'),
       capturedOps: Object.keys(S.templates), bundleOpsFound: Object.keys(S.ops).length,
       UserMedia: qidOf('UserMedia'), UserTweets: qidOf('UserTweets'), UserByScreenName: qidOf('UserByScreenName'),
       mediaLikeOps: Object.keys(S.ops).filter((n) => /Media|Photo|Video/i.test(n)).slice(0, 20),
@@ -235,11 +234,20 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     if (S.ops[op] && S.ops[op].persisted) { delete S.ops[op]; persistOps(); }
     if (S.templates[op] && S.templates[op].persisted) { delete S.templates[op]; persistTemplates(); }
   }
-  function ingestSafe(d, op) {
+  // Reuse pagination already returned to X, keyed by operation and user.
+  const nativePages = new Map();
+  function ingestSafe(d, op, ctx = ctxFor(op)) {
     try {
       S.diag.ingested++;
       keepSample(op, d);
-      ingest(d, ctxFor(op));
+      const result = ingest(d, ctx);
+      if (ctx.userId && result.cursor && /^(User|Profile).*(Media|Photo|Video|Live)/i.test(op)) {
+        const key = op + ':' + ctx.userId;
+        if (nativePages.size >= 100) nativePages.delete(nativePages.keys().next().value);
+        nativePages.set(key, result.cursor);
+        const src = gallery?.user?.id === ctx.userId && gallery.sources.find(s => s.op === op);
+        if (src && !src.started) src.cursor = result.cursor;
+      }
     } catch (e) { warn('ingest error', e); }
   }
   function keepSample(op, d) {
@@ -273,12 +281,13 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         const info = this.__xmr;
         if (info && GQL_RE.test(info.url)) {
           const op = noteRequest(info.url, info.method, arguments[0]);
+          const ctx = ctxFor(op);
           this.addEventListener('load', () => {
             try {
               let d = null;
               if (this.responseType === 'json') d = this.response;
               else if (this.responseType === '' || this.responseType === 'text') d = JSON.parse(this.responseText);
-              if (d) ingestSafe(d, op);
+              if (d) ingestSafe(d, op, ctx);
             } catch (_) {}
           });
         }
@@ -300,7 +309,8 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         } catch (_) {}
         const method = (init && init.method) || (input instanceof Request ? input.method : 'GET');
         const op = noteRequest(url, method, init && init.body);
-        p.then((r) => r.clone().json()).then((d) => ingestSafe(d, op)).catch(() => {});
+        const ctx = ctxFor(op);
+        p.then((r) => r.clone().json()).then((d) => ingestSafe(d, op, ctx)).catch(() => {});
       }
       return p;
     };
@@ -413,6 +423,20 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       (!p.explicitSn || p.explicitSn.toLowerCase() === g.lc);
   }
 
+  // A second response can supply MP4 variants that were missing from
+  // the timeline. Keep the existing object so gallery references stay valid.
+  function enrichMedia(p, incoming) {
+    if (!incoming.some(m => m.mp4) || p.media.some(m => m.mp4)) return;
+    if (incoming.length >= p.media.length) p.media = incoming;
+    else {
+      for (const m of incoming) {
+        const match = p.media.find(item => item.thumb && item.thumb === m.thumb);
+        if (match && m.mp4) Object.assign(match,m);
+      }
+    }
+    p.kinds = [...new Set([...p.kinds, ...p.media.map(m => m.type)])];
+    if (gallery?.byId.has(p.id)) gallery.recheck = true;
+  }
   function processTweet(t, ctx, nested) {
     const L = t.legacy;
     const id = String(t.rest_id || L.id_str || '');
@@ -423,6 +447,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const raw = L.extended_entities?.media || L.entities?.media || t.media_entities2 || [];
     const excluded = nonOriginal(t, id) || (Array.isArray(raw) && raw.some(m => m && foreignMedia(m, authorId)));
     if (S.posts.has(id)) {
+      if (Array.isArray(raw)) enrichMedia(S.posts.get(id),raw.map(normMedia).filter(Boolean));
       recordOrigin(S.posts.get(id), !nested, authorId, authorSn, excluded);
       return { id, authorId, post: null };
     }
@@ -439,6 +464,8 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const text = String((nt && nt.text) || L.full_text || D.full_text || '').replace(/\s*https:\/\/t\.co\/\w+\s*$/g, '').trim();
     const post = { id, big: BigInt(id), authorId, authorSn, ctxUserId: (ctx && ctx.userId) || null, text, media, live, kinds: [...kinds], sensitive: !!L.possibly_sensitive, date: L.created_at || (D.created_at_ms ? new Date(Number(D.created_at_ms)).toISOString() : null) };
     recordOrigin(post, !nested, authorId, authorSn, excluded);
+    post.liked = L.favorited === true;
+    post.saved = L.bookmarked === true;
     S.posts.set(id, post);
     return { id, authorId, post };
   }
@@ -519,6 +546,8 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
           authorSn: (au && ((au.core && au.core.screen_name) || (au.legacy && au.legacy.screen_name) || au.screen_name || au.screenName || au.handle)) || '',
           text: String(L.full_text || (o.details && o.details.full_text) || L.text || o.text || ''),
           date: L.created_at || o.created_at || (o.details && o.details.created_at_ms ? new Date(Number(o.details.created_at_ms)).toISOString() : null) || (o.created_at_ms ? new Date(o.created_at_ms).toString() : null),
+          liked: L.favorited === true || o.viewer?.hasLiked === true,
+          saved: L.bookmarked === true || o.viewer?.hasBookmarked === true,
           rt: !!(L.retweeted_status_result || L.retweeted_status_id_str) };
         try { if (o.card || o.legacy) r.live = extractBroadcast(o.legacy ? o : { legacy: o, card: o.card }); } catch (_) {}
         found.set(id, r);
@@ -555,6 +584,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       if (r.top) out.tweets.push({ id, authorId });
       if (!r.live && isLiveCtx(ctx) && r.top) r.live = { id: null, url: null, thumb: null, title: '', state: '' };
       if (S.posts.has(id)) {
+        enrichMedia(S.posts.get(id),r.media);
         recordOrigin(S.posts.get(id), r.top, r.authorId, r.authorSn, r.excluded);
         continue;
       }
@@ -562,7 +592,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       const kinds = new Set(r.media.map((m) => m.type));
       if (r.live) kinds.add('live');
       const post = { id, big: BigInt(id), authorId, authorSn: r.authorSn, ctxUserId: (ctx && ctx.userId) || null, text: r.text.replace(/\s*https:\/\/t\.co\/\w+\s*$/g, '').trim(),
-        media: r.media, live: r.live, kinds: [...kinds], sensitive: false, date: r.date };
+        media: r.media, live: r.live, kinds: [...kinds], sensitive: false, date: r.date, liked:r.liked, saved:r.saved };
       recordOrigin(post, r.top, r.authorId, r.authorSn, r.excluded);
       S.posts.set(id, post);
       out.posts.push(post);
@@ -626,8 +656,21 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         }
       }
     }
-    if (gallery?.recheck) rebuildGallery(gallery);
-    else if (res.newPosts.length && gallery) addPosts(gallery, res.newPosts);
+    if (gallery?.user && (gallery.recheck || res.newPosts.length)) {
+      const g = gallery;
+      const top = g.scroll.scrollTop;
+      const anchor = top > 0 && !g.photo && document.elementFromPoint(
+        g.root.getBoundingClientRect().left + 30, g.grid.previousElementSibling.getBoundingClientRect().bottom + 24
+      )?.closest('.xmr-tile');
+      const y = anchor?.getBoundingClientRect().top;
+      if (g.recheck) rebuildGallery(g);
+      else addPosts(g, res.newPosts);
+      const tile = anchor && g.byId.get(anchor.dataset.id)?.tile;
+      if (tile) {
+        g.scroll.scrollTop += tile.getBoundingClientRect().top - y;
+        g.lastTop = g.scroll.scrollTop;
+      }
+    }
     return res;
   }
 
@@ -715,12 +758,12 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   }
   const haveCore = () => !!(pickOps().some((n) => /Video/i.test(n)) && pickOps().some((n) => /Photo|Media/i.test(n)) && pickOps().some((n) => /Live/i.test(n)));
   let opsP = null;
-  function ensureOps() {
+  function ensureOps(actions = false) {
     if (opsP) return opsP;
     opsP = (async () => {
       for (let i = 0; i < 2 && !webpackArr(); i++) await sleep(150);
       for (const [, src] of moduleSources(false)) scanText(src);
-      if (!haveCore()) {
+      if (actions || !haveCore()) {
         // Read X's JS files directly (works whatever bundler X uses).
         const urls = new Set();
         const isJs = (u) => /^https:\/\/[^/]*(twimg\.com|x\.com|twitter\.com)\/[^?#]*\.js(\?|#|$)/.test(u);
@@ -728,22 +771,32 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         try { for (const e of performance.getEntriesByType('resource')) if (isJs(e.name)) urls.add(e.name); } catch (_) {}
         const rank = (u) => (/\/main\./.test(u) ? 0 : /vendor|polyfill|i18n|emoji|loader\.|icons/i.test(u) ? 2 : 1);
         const list = [...urls].sort((a, b) => rank(a) - rank(b));
-        for (const u of list) {
+        for (const u of (actions ? list.slice(0, 6) : list)) {
           if (S.diag.scripts.some((x) => x.u === u)) continue;
           const rec = { u, ops: 0 };
           S.diag.scripts.push(rec);
           try {
             const before = Object.keys(S.ops).length;
-            scanText(await (await ORIG_FETCH(u, { credentials: 'omit' })).text());
+            const response = await ORIG_FETCH(u, {credentials:'omit', cache:'force-cache'});
+            if (response.ok) scanText(await response.text());
             rec.ops = Object.keys(S.ops).length - before;
           } catch (e) { rec.err = String((e && e.message) || e); }
-          if (haveCore()) break;
+          if (actions ? (S.ops.FavoriteTweet && S.ops.CreateBookmark) : haveCore()) break;
         }
       }
       persistOps();
       log('ops discovered', Object.keys(S.ops).length, 'UserMedia', qidOf('UserMedia'), 'UserTweets', qidOf('UserTweets'), 'UserByScreenName', qidOf('UserByScreenName'));
-    })().finally(() => { setTimeout(() => { opsP = null; }, 0); });
+    })().finally(() => { opsP = null; });
     return opsP;
+  }
+
+  // Only inspect additional script metadata when a user requests an action.
+  let actionDiscovery;
+  function discoverActions() {
+    return actionDiscovery ||= (async () => {
+      if (opsP) await opsP;
+      await ensureOps(true);
+    })().catch(() => {});
   }
 
   let txGenP = null;
@@ -815,17 +868,20 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   }
   function xerr(code, msg, extra) { const e = new Error(msg); e.code = code; return Object.assign(e, extra || {}); }
 
-  async function gql(op, variables) {
-    const qid = qidOf(op);
+  async function gql(op, variables, mutationId) {
+    const until = resumeAt();
+    if (until > Date.now()) throw xerr('rate', 'X rate limit reached. Try again after ' + new Date(until).toLocaleTimeString(), {reset:until});
+    const qid = mutationId || qidOf(op);
     if (!qid) throw xerr('noop', `X API operation ${op} not found`);
-    let features = buildFeatures(op);
-    const fieldToggles = buildFieldToggles(op);
+    let features = mutationId ? null : buildFeatures(op);
+    const fieldToggles = mutationId ? null : buildFieldToggles(op);
     const path = `${S.base || '/i/api/graphql'}/${qid}/${op}`;
     const txPath = path.replace(/^https?:\/\/[^/]+/, '');
-    let useTx = false;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    if (mutationId && new URL(path, location.origin).origin !== location.origin) throw Error();
+    let useTx = !!mutationId;
+    for (let attempt = 0; attempt < (mutationId ? 1 : 2); attempt++) {
       const tpl = tplFor(op) || {};
-      const post = tpl.method === 'POST';
+      const post = !!mutationId || tpl.method === 'POST';
       const qs = new URLSearchParams({ variables: JSON.stringify(variables) });
       if (features) qs.set('features', JSON.stringify(features));
       if (fieldToggles) qs.set('fieldToggles', JSON.stringify(fieldToggles));
@@ -834,7 +890,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         const b = { variables };
         if (features) b.features = features;
         if (fieldToggles) b.fieldToggles = fieldToggles;
-        if ((tpl.bodyKeys || []).includes('queryId')) b.queryId = qid;
+        if (mutationId || (tpl.bodyKeys || []).includes('queryId')) b.queryId = qid;
         reqBody = JSON.stringify(b);
       }
       const ct0 = getCookie('ct0');
@@ -849,20 +905,26 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       const reqUrl = post ? path : `${path}?${qs}`;
       const t1 = Date.now();
       let res;
-      try { res = await ORIG_FETCH(reqUrl, post ? { method: 'POST', headers, body: reqBody, credentials: 'include' } : { method: 'GET', headers, credentials: 'include' }); }
+      try {
+        res = await ORIG_FETCH(reqUrl, {
+          method:post ? 'POST' : 'GET', headers, body:reqBody, credentials:'include',
+          signal:AbortSignal.timeout(mutationId ? 15000 : 10000)
+        });
+      }
       catch (e) { warn('network error', op, e); throw e; }
       log('request', op, { attempt, status: res.status, ms: Date.now() - t1, tx: !!headers['x-client-transaction-id'], template: (tpl.sibling ? 'sibling:' + tpl.sibling : (S.templates[op] ? 'own' : 'none')), url: decodeURIComponent(reqUrl).slice(0, 900), body: reqBody ? reqBody.slice(0, 900) : undefined });
       if (!res.ok) { try { const txt = await res.clone().text(); warn('response error', op, res.status, txt.slice(0, 1500)); } catch (_) {} }
       if (res.status === 429) {
         const reset = Number(res.headers.get('x-rate-limit-reset')) * 1000 || Date.now() + 15 * 60e3;
+        try { localStorage.setItem(rateKey, String(Math.max(reset + 2000, Date.now() + 5000))); } catch (_) {}
         throw xerr('rate', 'Rate limited by X', { reset });
       }
-      if (res.status === 404 && !useTx) { useTx = true; continue; }
+      if (res.status === 404 && !useTx && attempt === 0) { useTx = true; continue; }
       let body = null;
       try { body = await res.json(); } catch (_) {}
       const msg = body && Array.isArray(body.errors) ? body.errors.map((e) => e.message).join(' | ') : '';
       const miss = /(features|fieldToggles?)\s+cannot be null:\s*([\w\s,]+)/i.exec(msg);
-      if (miss) {
+      if (miss && !mutationId && attempt === 0) {
         const isF = /^feature/i.test(miss[1]);
         if (isF && !features) features = {};
         const target = isF ? features : fieldToggles;
@@ -896,13 +958,14 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   async function resolveUser(sn, opts) {
     const lc = sn.toLowerCase();
     let lastErr = null;
-    for (let i = 0; i < ((opts && opts.quick) ? 6 : 24); i++) {
+    for (let i = 0; i < 24; i++) {
       const u = S.users.get(lc);
       if (u) return u;
-      if (i === 2 || i === 16) {
+      if (opts?.owner && !alive(opts.owner)) return null;
+      if (i === 2) {
         try {
-          await ensureOps();
-          if (qidOf('UserByScreenName')) {
+          if (!qidOf('UserByScreenName')) await Promise.race([ensureOps(), sleep(400)]);
+          if (qidOf('UserByScreenName') && !S.users.has(lc)) {
             const tpl = S.templates.UserByScreenName && S.templates.UserByScreenName.variables;
             const vars = tpl ? Object.assign({}, tpl, { screen_name: sn }) : { screen_name: sn, withSafetyModeUserFields: true };
             ingest(await gql('UserByScreenName', vars));
@@ -915,52 +978,6 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     if (lastErr) log('resolve error', lastErr);
     return S.users.get(lc) || userFromPage(sn, opts && opts.since);
   }
-  // Last resort: let X itself open the profile's Photos tab underneath our overlay
-  // (SPA navigation via popstate), so its own requests reveal the user + API ops.
-  async function visitNative(g, sub, done, maxMs) {
-    const target = location.pathname;
-    const since = Date.now();
-    g.booting = true;
-    try {
-      history.replaceState(history.state, '', `/${g.sn}${sub}`);
-      window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
-    } catch (e) { log('native nav failed', e); }
-    let ok = false;
-    for (let t = 0; t < maxMs && alive(g); t += 100) { await sleep(100); if (done(since)) { ok = true; break; } }
-    await sleep(150);
-    finishBoot(g, target);
-    return ok;
-  }
-  // Make sure we know X's Videos + Posts requests (lets X load those tabs invisibly once; remembered afterwards).
-  async function learnOps(g) {
-    const fresh = (re) => (since) => Object.keys(S.templates).some((n) => re.test(n) && S.templates[n].at >= since);
-    if (!pickOps().some((n) => /Video/i.test(n))) { setStatus(g, 'Learning X\'s video list…', { spin: true }); await visitNative(g, '/videos', fresh(/Video/i), 4000); }
-    if (CFG.scanPostsForLivestreams && !pickOps().some((n) => /Tweets?|Posts?/i.test(n))) { setStatus(g, 'Learning X\'s posts list…', { spin: true }); await visitNative(g, '', fresh(/^(User|Profile)\w*(Tweets?|Posts?)/i), 4000); }
-  }
-  async function bootstrapViaProfile(g) {
-    const target = location.pathname;
-    for (const sub of ['/photos', '']) {
-      if (!alive(g)) return null;
-      const since = Date.now();
-      g.booting = true;
-      try {
-        history.replaceState(history.state, '', `/${g.sn}${sub}`);
-        window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
-      } catch (e) { log('bootstrap nav failed', e); }
-      for (let i = 0; i < 60 && alive(g); i++) {
-        await sleep(100);
-        const u = S.users.get(g.lc) || userFromPage(g.sn, since);
-        if (u) { finishBoot(g, target); return u; }
-      }
-    }
-    finishBoot(g, target);
-    return null;
-  }
-  function finishBoot(g, target) {
-    try { if (alive(g) && location.pathname !== target) history.replaceState(history.state, '', target); } catch (_) {}
-    setTimeout(() => { g.booting = false; }, 300);
-  }
-
   function pickOps() {
     const names = new Set([...Object.keys(S.ops), ...Object.keys(S.templates)]);
     const isQuery = (n) => ((S.ops[n] && S.ops[n].type) || 'query') === 'query' && qidOf(n);
@@ -971,7 +988,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const list = media.slice(0, 3);
     const live = [...names].filter((n) => /^(User|Profile)\w*Live\w*$/i.test(n) && !bad.test(n) && isQuery(n));
     if (live.length) list.push(live[0]);
-    if (CFG.scanPostsForLivestreams && !live.length) {
+    if (CFG.scanPostsForLivestreams && !live.length && gallery?.filter === 'live') {
       const posts = [...names].filter((n) => /^(User|Profile)\w*(Tweets?|Posts?)(Timeline)?(Query)?$/i.test(n) && !/Repl|Like|Bookmark|Media|Photo|Video|Count|Highlight|Pin/i.test(n) && !bad.test(n) && isQuery(n));
       posts.sort((a, b) => (S.templates[a] ? 0 : 1) - (S.templates[b] ? 0 : 1) || (a === 'UserTweets' ? -1 : b === 'UserTweets' ? 1 : a.length - b.length));
       if (posts.length) list.push(posts[0]);
@@ -990,8 +1007,8 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       v = JSON.parse(JSON.stringify(tpl)); v.userId = userId;
     } else v = { userId, count: 20, includePromotedContent: false, withClientEventToken: false, withBirdwatchNotes: false, withVoice: true, withV2Timeline: true };
     const relayPaging = 'first' in v || 'after' in v;
-    if (relayPaging) v.first = Math.max(Number(v.first) || 20, 30);
-    else v.count = Math.max(Number(v.count) || 20, /Tweet|Post/i.test(op) ? 40 : 30);
+    if (relayPaging) v.first = Math.min(Number(v.first) || 18, 18);
+    else v.count = Math.min(Number(v.count) || 18, 18);
     if ('includePromotedContent' in v) v.includePromotedContent = false;
     delete v.cursor; if (relayPaging) delete v.after;
     if (cursor) { if (relayPaging) v.after = cursor; else v.cursor = cursor; }
@@ -1075,10 +1092,15 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     if (!Number.isFinite(date) || !/^[\w]{1,30}$/.test(creator)) return [];
     const base = creator + '-' + new Date(date).toISOString().slice(0, 10);
     const files = [];
+    const seen = new Set();
     p.media.forEach((m, index) => {
+      if (!m) return;
       const photo = m.type === 'photo';
       const url = photo ? sized(m.thumb, 'orig') : m.mp4;
       if (!url || !(photo ? /^https:\/\/pbs\.twimg\.com\/media\//i : /^https:\/\/video\.twimg\.com\/[^?#]+\.mp4(?:\?|$)/i).test(url)) return;
+      const identity = url.split('?')[0];
+      if (seen.has(identity)) return;
+      seen.add(identity);
       files.push({ url, index, type: m.type, base });
     });
     return files;
@@ -1160,9 +1182,18 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         g.emptyPages = 0;
         g.scroll.scrollTop = 0;
         rebuildGallery(g);
-        if (g.user) { refreshStatus(g); pump(g); }
+        if (g.user) refreshStatus(g);
       } });
-    return h('div', { class: 'xmr-options' }, button);
+    try { g.nativePhotos = localStorage.getItem('xmrNativePhotos') === '1'; } catch (_) {}
+    const photos = h('button', { type:'button', class:'xmr-originals', role:'switch',
+      'aria-checked':String(!!g.nativePhotos), text:'X photo viewer',
+      title:'Open photos directly in X’s photo popup in this tab',
+      onclick:() => {
+        g.nativePhotos = !g.nativePhotos;
+        photos.setAttribute('aria-checked', String(g.nativePhotos));
+        try { localStorage.setItem('xmrNativePhotos', g.nativePhotos ? '1' : '0'); } catch (_) {}
+      } });
+    return h('div', { class: 'xmr-options' }, button, photos);
   }
 
   // Rebuild from the cached posts so filters, counts, viewer navigation and
@@ -1171,6 +1202,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     g.recheck = false;
     if (!g.user) return;
     if (LB.g === g && LB.el?.isConnected && g.originals && LB.items.some(item => !isOriginal(g, item.p))) closeLightbox();
+    g.thumbs.disconnect();
     g.grid.replaceChildren();
     g.order.length = 0;
     g.byId.clear();
@@ -1182,11 +1214,18 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   function mountGallery(sn) {
     unmountGallery();
     log('mount gallery', sn);
-    const g = { sn, lc: sn.toLowerCase(), started: Date.now(), booting: false, active: true, user: null, sources: [], order: [], byId: new Map(),
+    const g = { sn, lc: sn.toLowerCase(), started: Date.now(), active: true, user: null, sources: [], order: [], byId: new Map(),
       filter: 'all', loading: false, emptyPages: 0, pausedUntil: 0, counts: { all: 0, photo: 0, video: 0, gif: 0, live: 0 } };
     gallery = g;
     g.root = h('div', { class: 'xmr-root', 'data-filter': 'all', role: 'region', 'aria-label': 'Media gallery' });
     g.scroll = h('div', { class: 'xmr-scroll' });
+    g.thumbs = new IntersectionObserver(entries => {
+      for (const {target, isIntersecting} of entries) {
+        if (!isIntersecting || !target.isConnected) continue;
+        g.thumbs.unobserve(target);
+        target.src = target.dataset.src;
+      }
+    }, {root:g.scroll, rootMargin:'200px 0px'});
     g.nameEl = h('div', { class: 'xmr-name', text: sn });
     g.subEl = h('div', { class: 'xmr-sub', text: `@${sn} · Media` });
     const back = h('button', { class: 'xmr-icon-btn', type: 'button', title: 'Back to profile', 'aria-label': 'Back to profile', onclick: () => goProfile(g) }, svg(ICON.back));
@@ -1211,14 +1250,19 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     applyTheme(g.root);
     document.body.appendChild(g.root);
     place(g);
-    let tmr = 0;
-    g.scroll.addEventListener('scroll', () => { if (!tmr) tmr = setTimeout(() => { tmr = 0; pump(g); }, 150); }, { passive: true });
+    let tmr = 0; g.lastTop = 0;
+    g.scroll.addEventListener('scroll', () => {
+      const down = g.scroll.scrollTop > g.lastTop;
+      g.lastTop = g.scroll.scrollTop;
+      if (down && !tmr && !g.loading) tmr = setTimeout(() => { tmr = 0; pump(g); }, 150);
+    }, {passive:true});
     start(g).catch((e) => { log(e); setStatus(g, e.message || String(e), { retry: true }); });
   }
   function unmountGallery() {
     closeLightbox();
     if (!gallery) return;
     gallery.active = false;
+    gallery.thumbs.disconnect();
     try { gallery.root.remove(); } catch (_) {}
     gallery = null;
   }
@@ -1253,12 +1297,13 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   }
   function setFilter(g, k) {
     g.filter = k;
+    if (g.user && k === 'live') addSources(g);
     if (g.selecting) { g.selected.clear(); g.updateSelection(); }
     g.root.setAttribute('data-filter', k);
     for (const [key, c] of Object.entries(g.chips)) c.b.setAttribute('aria-pressed', key === k ? 'true' : 'false');
     g.emptyPages = 0;
     refreshStatus(g);
-    pump(g);
+    if (!g.counts[k]) pump(g);
   }
   const matches = (p, f) => f === 'all' || p.kinds.includes(f);
 
@@ -1268,7 +1313,10 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     if (opts.spin) g.foot.append(h('div', { class: 'xmr-spin', role: 'progressbar', 'aria-label': 'Loading' }));
     if (text) g.foot.append(h('div', { text }));
     if (opts.more) g.foot.append(h('button', { class: 'xmr-btn xmr-primary', type: 'button', text: 'Load more', onclick: () => { g.emptyPages = 0; pump(g, true); } }));
-    if (opts.retry) g.foot.append(h('button', { class: 'xmr-btn xmr-primary', type: 'button', text: 'Retry', onclick: () => { const sn = g.sn; unmountGallery(); mountGallery(sn); } }));
+    if (opts.retry) g.foot.append(h('button', { class: 'xmr-btn xmr-primary', type: 'button', text: 'Retry', onclick: () => { if (g.lastFailed) {
+      g.lastFailed.failed = false;
+      pump(g, true, g.lastFailed);
+    } else start(g).catch(e => setStatus(g, e.message, {retry:true})); } }));
     if (opts.diag || g.sources.some((x) => x.failed)) g.foot.append(h('button', { class: 'xmr-btn', type: 'button', text: 'Save debug report', onclick: saveReport }));
   }
   function refreshStatus(g) {
@@ -1279,11 +1327,13 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const failed = g.sources.filter((s) => s.failed);
     if (g.pausedUntil > Date.now()) {
       const t = new Date(g.pausedUntil).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-      return setStatus(g, `X rate limit reached. Loading resumes around ${t}.`, { more: true });
+      return setStatus(g, `X rate limit reached. Try again around ${t}.`, { more: true });
+    }
+    if (g.lastError) {
+      return setStatus(g, g.lastError, {retry:true, more:!!live.length});
     }
     if (live.length) {
-      if (g.emptyPages >= CFG.maxEmptyPages) return setStatus(g, g.filter === 'live' ? 'Still searching older posts for livestreams…' : 'Nothing new in the last few pages.', { more: true });
-      return setStatus(g, '', {});
+      return setStatus(g, g.emptyPages ? 'No new matches on this page.' : '', { more: true });
     }
     if (g.sources.length && failed.length === g.sources.length) {
       return setStatus(g, `Couldn't load from X directly (${failed[0].error}). Showing media captured while browsing.`, { retry: true, diag: true });
@@ -1295,11 +1345,15 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
   function makeTile(g, p) {
     const first = p.media[0];
     const href = `/${p.authorSn || g.sn}/status/${p.id}`;
+    const photo = first?.type === 'photo';
     const label = p.live && !first ? 'Livestream' : (first ? (first.type === 'photo' ? 'Photo' : first.type === 'gif' ? 'GIF' : 'Video') : 'Media');
-    const a = h('a', { class: 'xmr-tile' + (CFG.blurSensitive && p.sensitive ? ' xmr-blur' : ''), href, 'data-kinds': p.kinds.join(' '), 'data-id': p.id, 'aria-label': `${label}: ${p.text.slice(0, 80)}` });
+    const a = h('a', { class: 'xmr-tile' + (CFG.blurSensitive && p.sensitive ? ' xmr-blur' : ''), href:photo ? href + '/photo/1' : href, target:photo ? '_self' : '_blank', rel:'noopener', 'data-kinds': p.kinds.join(' '), 'data-id': p.id, 'aria-label': `${label}: ${p.text.slice(0, 80)}` });
     const thumb = first ? sized(first.thumb, '360x360') : (p.live && p.live.thumb);
-    if (thumb) a.append(h('img', { src: thumb, alt: '', loading: 'lazy', decoding: 'async' }));
-    else if (first && first.mp4) a.append(h('video', { src: first.mp4 + '#t=0.1', muted: true, preload: 'metadata', playsinline: true, style: 'width:100%;height:100%;object-fit:cover' }));
+    if (thumb) {
+      const img = h('img', { 'data-src':thumb, alt:'', decoding:'async' });
+      a.append(img);
+      g.thumbs.observe(img);
+    }
     else if (first) a.append(h('div', { class: 'xmr-ph' }, svg(ICON.play), h('div', { text: 'Video' })));
     else a.append(h('div', { class: 'xmr-ph' }, svg(ICON.live), h('div', { text: (p.live && p.live.title) || 'Livestream' })));
     if (p.live) {
@@ -1321,6 +1375,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         return;
       }
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (photo && g.nativePhotos) return openNativePhoto(e, g, p, 0);
       e.preventDefault(); e.stopPropagation();
       openLightbox(g, p);
     });
@@ -1354,12 +1409,10 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
 
   async function start(g) {
     setStatus(g, 'Finding profile…', { spin: true });
-    ensureOps(); // start bundle discovery in parallel
+    const discovery = ensureOps();
     let user;
     try {
-      user = await resolveUser(g.sn, { quick: true, since: g.started });
-      if (!user && alive(g)) { setStatus(g, 'Loading profile from X…', { spin: true }); user = await bootstrapViaProfile(g); }
-      if (!user && alive(g)) user = await resolveUser(g.sn, { since: g.started });
+      user = await resolveUser(g.sn, { since:g.started, owner:g });
     } catch (e) { if (!alive(g)) return; return setStatus(g, e.message, { retry: true, diag: true }); }
     if (!alive(g)) return;
     if (!user) {
@@ -1372,62 +1425,84 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     addPosts(g, [...S.posts.values()]);
     setStatus(g, 'Loading media…', { spin: true });
     // Start with whatever lists we already know (captured / remembered); discover the rest in the background.
-    if (!pickOps().length) { await ensureOps(); if (!alive(g)) return; }
+    if (!pickOps().length) { await discovery; if (!alive(g)) return; }
     await addSources(g);
-    ensureOps().then(async () => {
-      if (!alive(g)) return;
-      if (!pickOps().some((n) => /Video/i.test(n))) await learnOps(g);
+    discovery.then(() => {
       if (alive(g)) addSources(g);
-    }).catch((e) => warn('background discovery failed', e));
+    }).catch(e => warn('background discovery failed', e));
   }
   async function addSources(g) {
     const have = new Set(g.sources.map((x) => x.op));
-    const fresh = pickOps().filter((op) => !have.has(op)).map((op) => ({ op, cursor: null, done: false, failed: false, frontier: null, empty: 0, error: '' }));
+    const fresh = pickOps().filter((op) => !have.has(op)).map((op) => ({ op, cursor: nativePages.get(op + ':' + g.user.id) || null, done: false, failed: false, frontier: null, empty: 0, error: '' }));
     if (!fresh.length) { if (!g.sources.length) refreshStatus(g); return; }
     g.sources.push(...fresh);
     log('sources', g.sources.map((x) => x.op), 'user', g.user);
-    while (g.loading && alive(g)) await sleep(100);
-    if (!alive(g)) return;
-    g.loading = true;
-    await Promise.all(fresh.map((src) => loadPage(g, src)));
-    if (!alive(g)) return;
-    g.loading = false;
-    pump(g);
+    if (!g.startedPaging && !g.order.length) await pump(g, true);
+    else refreshStatus(g);
   }
   function pickSource(g) {
     const c = g.sources.filter((s) => !s.done && !s.failed);
     if (!c.length) return null;
-    const fresh = c.find((s) => s.frontier === null);
+    const preferred = {live:/Live|Tweets|Posts/i, video:/Video/i, gif:/Video/i, photo:/Photo/i}[g.filter];
+    if (preferred) {
+      const match = c.find(s => preferred.test(s.op));
+      if (match) return match;
+    }
+    // Continue a combined timeline when available. Starting separate photo
+    // and video feeds first would replay the same posts on successive scrolls.
+    const combined = c.find(s => s.op === 'UserMedia' && s.cursor);
+    if (combined && g.filter === 'all') return combined;
+    const fresh = c.find(s => s.frontier === null && !/Live/i.test(s.op)) ||
+      c.find(s => s.frontier === null);
     if (fresh) return fresh;
     return c.reduce((a, b) => (b.frontier > a.frontier ? b : a));
   }
-  const nearBottom = (g) => g.scroll.scrollHeight - g.scroll.scrollTop - g.scroll.clientHeight < 3000;
+  const nearBottom = (g) => g.scroll.scrollHeight - g.scroll.scrollTop - g.scroll.clientHeight < 360;
   const visibleCount = (g) => g.counts[g.filter];
 
-  async function pump(g, force) {
-    if (!alive(g) || g.loading || !g.user) return;
+  // Each scroll near the end can request one page. No idle paging, even
+  // when a restrictive filter returns nothing or a limit expires.
+  let nextPageAt = 0;
+  const rateKey = 'xmr:resumeAt';
+  function resumeAt() {
+    try { return Number(localStorage.getItem(rateKey)) || 0; } catch (_) { return 0; }
+  }
+  async function pump(g, force, retry) {
+    if (!alive(g) || g.photo || g.loading || !g.user || (!force && !nearBottom(g))) return;
+    g.pausedUntil = Math.max(g.pausedUntil, resumeAt());
     if (g.pausedUntil > Date.now()) return refreshStatus(g);
-    g.loading = true;
+    const src = retry || pickSource(g);
+    if (!src) return refreshStatus(g);
+    const initial = !g.startedPaging;
+    g.lastError = g.lastFailed = null;
+    g.startedPaging = g.loading = true;
     try {
-      while (alive(g)) {
-        const src = pickSource(g);
-        if (!src) break;
-        if (!force && src.frontier !== null && !nearBottom(g)) break;
-        if (!force && g.emptyPages >= CFG.maxEmptyPages) break;
-        force = false;
-        setStatus(g, '', { spin: true });
-        const before = visibleCount(g);
-        const ok = await loadPage(g, src);
-        if (!alive(g)) return;
-        if (!ok && g.pausedUntil > Date.now()) break;
-        g.emptyPages = visibleCount(g) > before ? 0 : g.emptyPages + 1;
-        await sleep(CFG.requestDelayMs);
+      setStatus(g, '', {spin:true});
+      if (nextPageAt > Date.now()) await sleep(nextPageAt - Date.now());
+      if (!alive(g) || g.photo || (!force && !nearBottom(g))) return;
+      if ((g.pausedUntil = resumeAt()) > Date.now()) return;
+      nextPageAt = Date.now() + CFG.requestDelayMs;
+      const before = visibleCount(g);
+      const ok = await loadPage(g, src);
+      // One alternate source for an empty initial gallery, never a retry
+      // loop on scroll, user filters, auth errors, or rate limits.
+      if (initial && alive(g) && !g.order.length && !retry && !g.pausedUntil && !g.lastError && ok && src.done) {
+        const other = pickSource(g);
+        if (other) {
+          await sleep(CFG.requestDelayMs);
+          if (alive(g) && !g.order.length && resumeAt() <= Date.now()) {
+            nextPageAt = Date.now() + CFG.requestDelayMs;
+            await loadPage(g, other);
+          }
+        }
       }
+      g.emptyPages = visibleCount(g) > before ? 0 : 1;
     } finally {
       if (alive(g)) { g.loading = false; refreshStatus(g); }
     }
   }
   async function loadPage(g, src) {
+    src.started = true;
     try {
       const data = await gql(src.op, buildVars(src.op, g.user.id, src.cursor, g.user.sn || g.sn));
       if (!alive(g)) return false;
@@ -1447,27 +1522,72 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     } catch (e) {
       warn(src.op, 'failed', e);
       if (e.code === 'rate') {
-        g.pausedUntil = e.reset;
-        setTimeout(() => { if (alive(g)) { g.pausedUntil = 0; pump(g); } }, Math.max(5000, e.reset - Date.now() + 2000));
+        g.pausedUntil = Math.max(resumeAt(), e.reset);
         return false;
-      }
-      if (e.code === 'http' && !src.relearned && /Video|Live|Photo/i.test(src.op)) {
-        src.relearned = true;
-        const sub = /Video/i.test(src.op) ? '/videos' : /Photo/i.test(src.op) ? '/photos' : null;
-        if (sub) {
-          log('relearning', src.op, 'via', sub);
-          await visitNative(g, sub, (since) => S.templates[src.op] && S.templates[src.op].at >= since, 4000);
-          if (alive(g) && S.templates[src.op] && S.templates[src.op].variables) return loadPage(g, src);
-        }
       }
       src.failed = true;
       src.error = e.message || String(e);
+      g.lastFailed = src;
+      g.lastError = 'Could not load more media. ' + src.error;
       return false;
     }
   }
 
   // --------------------------------------------------------------- lightbox
   const LB = { el: null, stage: null, cap: null, items: [], i: 0, onKey: null };
+  // Ask the current X router to open the indexed media route. Keep our
+  // gallery mounted behind the native overlay so Back needs no new requests.
+  function openNativePhoto(e, g, post, index) {
+    if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!alive(g) || g.photo) return;
+    const path = '/' + (post.authorSn || g.sn) + '/status/' + post.id + '/photo/' + (index + 1);
+    const photo = g.photo = {post, index, returnUrl:location.href, top:g.scroll.scrollTop,
+      deadline:Date.now()+6500, shown:false};
+    closeLightbox();
+    const native = [...document.querySelectorAll('a[href*="/photo/"]')].find(a =>
+      !a.closest('.xmr-root,.xmr-lb') && a.origin === location.origin && a.pathname === path && !a.target);
+    if (native) {
+      // Allow X's own click handler, without following an unhandled link.
+      window.addEventListener('click', ev => {
+        if (ev.composedPath().includes(native)) ev.preventDefault();
+      }, {once:true});
+      native.click();
+    }
+    if (location.href === photo.returnUrl) {
+      history.pushState({...history.state, key:Math.random().toString(36).slice(2,10)}, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate',{state:history.state}));
+    }
+    if (!alive(g)) return;
+    g.root.style.visibility = 'hidden';
+    g.root.inert = true;
+    tick();
+  }
+  function handlePhoto(g) {
+    const state = g.photo;
+    const dialog = document.querySelector('[role="dialog"]:not(.xmr-lb), [aria-modal="true"]:not(.xmr-lb)');
+    const onPhoto = /\/status\/\d+\/photo\/\d+\/?$/.test(location.pathname);
+    const onPost = location.pathname.endsWith('/status/' + state.post.id);
+    if (onPhoto && dialog) { state.shown = true; return true; }
+    if (onPhoto && !state.shown && Date.now() < state.deadline) return true;
+    const failed = !state.shown && (onPhoto || onPost);
+    g.photo = null;
+    if (onPhoto || onPost) {
+      history.replaceState(history.state, '', state.returnUrl);
+      window.dispatchEvent(new PopStateEvent('popstate',{state:history.state}));
+    }
+    g.root.style.visibility = '';
+    g.root.inert = false;
+    g.lastTop = g.scroll.scrollTop = state.top;
+    if (failed) {
+      openLightbox(g, state.post);
+      const n = LB.items.findIndex(item => item.p === state.post && item.index === state.index);
+      if (n >= 0 && n !== LB.i) { LB.i = n; lbRender(); }
+      LB.cap.querySelector('.xmr-action-msg').textContent = 'X’s viewer didn’t open. Showing the photo here.';
+    }
+    return false;
+  }
   function openLightbox(g, post) {
     const items = [];
     for (const p of g.order) {
@@ -1514,7 +1634,69 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
 
     LB.i = n;
     lbRender();
-    if (LB.items.length - LB.i < 5 && LB.g) pump(LB.g, true);
+  }
+  function caption(text) {
+    const box = h('div', {class:'xmr-lb-text'});
+    let start = 0;
+    for (const match of text.matchAll(/(?<![\w@./])@([a-zA-Z0-9_]{1,15})(?!\w)/g)) {
+      box.append(text.slice(start, match.index), h('a', {href:'/' + match[1],
+        target:'_blank', rel:'noopener', text:match[0]}));
+      start = match.index + match[0].length;
+    }
+    box.append(text.slice(start));
+    return box;
+  }
+
+  // Account changes require a real click and an exact operation from X.
+  // Never guess a mutation ID, retry a write, or assume a 200 means success.
+  function reaction(p, key, label, active, create, remove, status) {
+    const pending = key + 'Busy';
+    const button = h('button', {type:'button', class:'xmr-btn xmr-react', 'data-action':key});
+    function paint() {
+      button.disabled = !!p[pending];
+      button.textContent = p[pending] ? '…' : p[key] ? active : label;
+      button.setAttribute('aria-pressed',String(!!p[key]));
+      button.title = p[key] ? (key === 'liked' ? 'Unlike' : 'Remove bookmark') : label;
+    }
+    paint();
+    button.addEventListener('click', async event => {
+      if (!event.isTrusted || p[pending] || !button.isConnected) return;
+      const op = p[key] ? remove : create;
+      p[pending] = true;
+      paint();
+      status.textContent = '';
+      try {
+        if (!qidOf(op)) await discoverActions();
+        if (!button.isConnected) return;
+        const spec = S.ops[op];
+        const id = S.templates[op]?.method === 'POST' ? S.templates[op].qid :
+          spec?.type === 'mutation' && !spec.guessed && !spec.persisted ? spec.qid : null;
+        if (!id || !/^[\w-]+$/.test(id) || !/^\d+$/.test(p.id) || resumeAt() > Date.now()) {
+          status.textContent = 'Action unavailable here. Use X’s viewer or Open post.';
+          return;
+        }
+        const result = await gql(op, {tweet_id:p.id}, id);
+        const field = {FavoriteTweet:'favorite_tweet', UnfavoriteTweet:'unfavorite_tweet',
+          CreateBookmark:'tweet_bookmark_put', DeleteBookmark:'tweet_bookmark_delete'}[op];
+        if (result.errors?.length || !['Done',true].includes(result.data?.[field])) throw Error();
+        p[key] = !p[key];
+      } catch (_) {
+        status.textContent = 'X didn’t confirm the change. Check the post on X.';
+      } finally {
+        p[pending] = false;
+        paint();
+        if (!button.isConnected && LB.el?.isConnected && LB.items[LB.i]?.p === p) {
+          const next = LB.cap.querySelector('[data-action="' + key + '"]');
+          if (next) {
+            next.disabled = false;
+            next.textContent = button.textContent;
+            next.title = button.title;
+            next.setAttribute('aria-pressed',String(!!p[key]));
+          }
+        }
+      }
+    });
+    return button;
   }
   function lbRender() {
     const it = LB.items[LB.i];
@@ -1529,7 +1711,13 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       if (it.m.mp4) {
         const gif = it.m.type === 'gif';
         view = h('video', { src: it.m.mp4, poster: sized(it.m.thumb, 'large'), controls: !gif, autoplay: true, playsinline: true, loop: gif, muted: gif, preload: 'auto' });
-        if (gif) view.muted = true;
+        if (gif) {
+          view.dataset.xmrSilent = '1';
+          view.muted = true;
+        } else {
+          // The isolated audio script restores the shared preference on insertion.
+          view.volume = 0.25;
+        }
         view.addEventListener('error', () => { if (view.isConnected) view.replaceWith(fallback(it.m, "This video can't play here — use “Open post”.")); });
       } else view = fallback(it.m, 'Video available on the post — use “Open post”.');
     } else {
@@ -1541,6 +1729,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         h('a', { class: 'xmr-btn', href: l.url || `/${it.p.authorSn || (LB.g && LB.g.sn) || ''}/status/${it.p.id}`, target: '_blank', rel: 'noopener' }, running ? '● Watch live' : 'Watch livestream'));
     }
     LB.stage.insertBefore(view, LB.next);
+    if (view instanceof HTMLVideoElement) view.dispatchEvent(new Event('xmr-video'));
     LB.prev.toggleAttribute('disabled', LB.i === 0);
     LB.next.toggleAttribute('disabled', LB.i >= LB.items.length - 1);
     const p = it.p;
@@ -1549,12 +1738,19 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
     const download = file ? h('button', { type: 'button', class: 'xmr-btn xmr-download',
       text: 'Download', 'aria-live': 'polite', title: file.base + '-' + (file.index + 1),
       'data-xmr-files': JSON.stringify([{url: file.url, stem: file.base + '-' + (file.index + 1)}]) }) : null;
+    const status = h('div', {class:'xmr-action-msg', role:'status'});
+    const nativePhoto = it.m?.type === 'photo' ? h('a', {class:'xmr-btn',
+      href:'/' + sn + '/status/' + p.id + '/photo/' + (it.index + 1),
+      onclick:e => openNativePhoto(e, LB.g, p, it.index), text:'View photo on X'}) : null;
     LB.cap.textContent = '';
     LB.cap.append(
       h('div', { style: 'flex:1;min-width:0' },
         h('div', { class: 'xmr-lb-meta', text: `@${sn}${p.date ? ' · ' + fmtDate(p.date) : ''} · ${LB.i + 1} / ${LB.items.length}` }),
-        h('div', { class: 'xmr-lb-text', text: p.text })),
-      h('div', { class: 'xmr-lb-actions' }, download, h('a', { class: 'xmr-btn', href: `/${sn}/status/${p.id}`, target: '_blank', rel: 'noopener', text: 'Open post ↗' })));
+        caption(p.text), status),
+      h('div', { class: 'xmr-lb-actions' },
+        reaction(p, 'liked','Like','Liked','FavoriteTweet','UnfavoriteTweet',status),
+        reaction(p, 'saved','Bookmark','Saved','CreateBookmark','DeleteBookmark',status),
+        download, nativePhoto, h('a', { class: 'xmr-btn', href: `/${sn}/status/${p.id}`, target: '_blank', rel: 'noopener', text: 'Open post ↗' })));
   }
 
   // ------------------------------------------------- routing / Media tab
@@ -1576,6 +1772,25 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       const tabs = [...list.querySelectorAll('a[role="tab"]')].filter((a) => !a.closest('[data-xmr-tab]'));
       if (!tabs.length || !tabs.some((a) => (a.getAttribute('href') || '').toLowerCase().startsWith('/' + lc))) return;
       const ours = list.querySelector('[data-xmr-tab]');
+      const nativeMedia = [...list.querySelectorAll('[role="tab"]')].find(a =>
+        !a.closest('[data-xmr-tab]') && (/^media$/i.test(a.getAttribute('aria-label') || '') ||
+        /^media$/i.test(a.textContent.trim()) || [...a.querySelectorAll('span')].some(s => /^media$/i.test(s.textContent.trim()))));
+      if (nativeMedia) {
+        ours?.remove();
+        if (!nativeMedia.hasAttribute('data-xmr-native')) {
+          nativeMedia.setAttribute('data-xmr-native','1');
+          nativeMedia.addEventListener('click', e => {
+            if (!/^media$/i.test(nativeMedia.innerText.trim()) || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+            const current = route();
+            if (!current) return;
+            e.preventDefault(); e.stopPropagation();
+            S.nativeHiddenFor = null;
+            history.pushState(history.state, '', '/' + current.sn + '/media');
+            tick();
+          },true);
+        }
+        return;
+      }
       if (tabs.some((a) => /\/media\/?$/i.test(a.getAttribute('href') || ''))) { if (ours) ours.remove(); return; }
       if (ours) {
         const a = ours.matches('a') ? ours : ours.querySelector('a');
@@ -1601,17 +1816,169 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
         history.pushState(history.state, '', `/${r.sn}/media`);
         tick();
       }, true);
+      clone.removeAttribute('id');
+      clone.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
       const after = tabs.find((t) => /\/(videos|photos)\/?$/i.test(t.getAttribute('href') || '')) ||
         tabs.find((t) => /\/highlights\/?$/i.test(t.getAttribute('href') || ''));
       if (after) top(after).after(clone); else list.append(clone);
     } catch (e) { log('tab inject failed', e); }
   }
+  // X reuses article nodes while scrolling. Match the post by permalink on
+  // every pass, never by position, display name, or the currently open page.
+  // Some profile views render a player from cached data, with only a blob:
+  // URL on the video. Check the player's media variants, without fetching a
+  // timeline or attempting to download the blob or a streaming playlist.
+  const playerCache = new WeakMap();
+  function playerMp4(video, id) {
+    const direct = /^https:\/\/video\.twimg\.com\/[^?#]+\.mp4(?:\?|$)/i;
+    for (const url of [video.currentSrc, video.src, video.querySelector('source')?.src])
+      if (direct.test(url)) return url;
+    const key = id + ':' + video.poster + ':' + video.currentSrc;
+    const prior = playerCache.get(video);
+    if (prior?.key === key && (prior.url || prior.until > Date.now())) return prior.url;
+    let url = '', best = -1;
+    const seen = new Set();
+    function variants(obj, depth) {
+      if (!obj || typeof obj !== 'object' || depth > 5 || seen.has(obj) ||
+          seen.size >= 180 || obj instanceof Node || obj === window) return;
+      seen.add(obj);
+      const owner = tweetIdOfLoose(obj);
+      if (owner && owner !== id) return;
+      const rate = Number(obj.bitrate || obj.bit_rate || obj.bitRate || 0);
+      for (const k of Object.keys(obj)) {
+        if (['children','_owner','ref','return','stateNode','sibling'].includes(k)) continue;
+        const val = obj[k];
+        if (typeof val === 'string' && direct.test(val) && rate > best) { url = val; best = rate; }
+        else if (typeof val === 'object') variants(val, depth + 1);
+      }
+    }
+    try {
+      const fiber = Object.keys(video).find(k => k.startsWith('__reactFiber$'));
+      let node = video[fiber];
+      for (let i = 0; node && i < 20 && !url; i++, node = node.return) {
+        if (node.stateNode?.matches?.('article,[role="article"]')) break;
+        variants(node.memoizedProps, 0);
+      }
+    } catch (_) {}
+    playerCache.set(video, {key, url, until:Date.now()+5000});
+    return url;
+  }
+  // One lookup per post, shared across recycled feed nodes. Never use a
+  // nearby post's media when the requested id wasn't in the response.
+  const lookups = new Map();
+  async function resolveVideo(id, sn) {
+    if (S.posts.get(id)?.media.some(m => m.mp4)) return S.posts.get(id);
+    if (lookups.has(id)) return lookups.get(id);
+    const task = (async () => {
+      if (resumeAt() > Date.now()) throw xerr('rate', 'Rate limited');
+      const op = 'TweetResultByRestId';
+      if (!qidOf(op)) await discoverActions();
+      if (qidOf(op)) {
+        const data = await gql(op,{tweetId:id,withCommunity:false,includePromotedContent:false,withVoice:true});
+        ingest(data, {op});
+      } else {
+        const user = S.users.get(sn.toLowerCase()) || userFromPage(sn, 0);
+        if (!user || !qidOf('UserVideoTimeline')) return;
+        const data = await gql('UserVideoTimeline',buildVars('UserVideoTimeline',user.id,null,sn));
+        ingest(data,{op:'UserVideoTimeline',userId:user.id});
+      }
+      return S.posts.get(id);
+    })();
+    lookups.set(id,task);
+    try { return await task; } finally { lookups.delete(id); }
+  }
+  function syncPostButtons() {
+    for (const article of document.querySelectorAll('article, [role="article"]')) {
+      const actions = [...article.querySelectorAll('[data-testid="reply"]')].find(b =>
+        b.closest('article,[role="article"]') === article)?.closest('[role="group"]') ||
+        [...article.querySelectorAll('[role="group"]')].reverse().find(group =>
+          group.closest('article, [role="article"]') === article &&
+          group.querySelectorAll('button, [role="button"]').length >= 3);
+      const existing = [...article.querySelectorAll('button.xmr-post-save')].find(b =>
+        b.closest('article,[role="article"]') === article);
+      const links = [...article.querySelectorAll('a[href*="/status/"]')].filter(a =>
+        /^\/\w+\/status\/\d+\/?$/.test(a.pathname) &&
+        a.closest('article, [role="article"]') === article &&
+        !a.closest('[data-testid="quoteTweet"],[role="link"]:not(a)'));
+      const link = links.find(a => a.querySelector('time')) || actions?.querySelector('a[href$="/analytics"]') ||
+        links[0] || (article === document.querySelector('main article, main [role="article"]') &&
+        /^\/\w+\/status\/\d+$/.test(location.pathname) && article.querySelector('time') ? location : null);
+      const match = link?.pathname.match(/^\/(\w+)\/status\/(\d+)(?:\/analytics)?\/?$/);
+      if (!actions || !match) {
+        existing?.remove();
+        continue;
+      }
+      const [, sn, id] = match;
+      const post = S.posts.get(id);
+      if (existing && existing.parentNode === actions && existing.dataset.post === id &&
+          existing.dataset.busy) continue;
+      // A restored tab can have photos in the DOM before any response arrives.
+      // Only accept photos explicitly linked to this post (exclude quotes).
+      const media = post?.media.slice() || [];
+      for (const img of article.querySelectorAll('a[href*="/photo/"] img')) {
+        const path = img.closest('a')?.pathname || '';
+        const n = path.match(/\/status\/(\d+)\/photo\/([1-9]\d?)\/?$/);
+        if (n?.[1] !== id || !/^https:\/\/pbs\.twimg\.com\/media\//.test(img.src)) continue;
+        const index = Number(n[2]) - 1;
+        if (!media[index]) media[index] = {type:'photo', thumb:img.src};
+      }
+      let unresolved = false;
+      if (!media.some(m => m.mp4)) {
+        const players = [...article.querySelectorAll('video, [data-testid="videoPlayer"], img[src*="video_thumb/"]')].filter(v =>
+          v.closest('article,[role="article"]') === article &&
+          !v.closest('[data-testid="quoteTweet"],[role="link"]:not(a)'));
+        for (const player of players) {
+          if (player.tagName !== 'VIDEO' && players.some(p => p.tagName === 'VIDEO')) continue;
+          const mp4 = playerMp4(player, id);
+          if (!mp4) { unresolved = true; continue; }
+          if (media.some(m => m.mp4 === mp4)) continue;
+          const vacant = media.findIndex(m => !m || (m.type !== 'photo' && !m.mp4));
+          media[vacant < 0 ? media.length : vacant] = {type:'video',mp4};
+        }
+      }
+      unresolved ||= media.some(m => m.type !== 'photo' && !m.mp4);
+      const files = postFiles({sn}, {id, media, authorSn:post?.authorSn, date:post?.date || link.querySelector?.('time')?.dateTime});
+      const jobs = files.map(f => ({url:f.url, stem:f.base + '-' + (f.index + 1)}));
+      const label = unresolved ? (jobs.length ? 'Download media and find video' : 'Find video download') : jobs.length === 1 ? 'Download media' : 'Download all ' + jobs.length + ' files';
+      if (existing && existing.parentNode === actions && existing.dataset.post === id &&
+          (jobs.length || unresolved) && existing.title === label && existing.hasAttribute('data-resolve') === unresolved && existing.dataset.xmrFiles === JSON.stringify(jobs)) continue;
+      existing?.remove();
+      if (!jobs.length && !unresolved) continue;
+      const button = h('button', {class:'xmr-post-save', type:'button', title:label,
+        'aria-label':label, 'data-post':id,
+        'data-xmr-files':JSON.stringify(jobs)},
+        svg('M11 3h2v10.17l4.59-4.58L19 10l-7 7-7-7 1.41-1.41L11 13.17V3zM4 16h2v3h12v-3h2v5H4z'),
+        h('span', {'role':'status'}));
+      if (unresolved) {
+        button.setAttribute('data-resolve','');
+        // Only look up missing media after an explicit click. The bridge
+        // still checks the original trusted event before queuing the files.
+        button.addEventListener('xmr-resolve', async () => {
+          try {
+            delete button.dataset.lookupError;
+            const found = await resolveVideo(id,sn);
+            if (found?.media.some(m => m.mp4)) {
+              const combined = media.slice();
+              found.media.forEach((m, i) => { if (m.mp4 || !combined[i]) combined[i] = m; });
+              const resolved = postFiles({sn},{...found,media:combined});
+              button.dataset.xmrFiles = JSON.stringify(resolved.map(f=>({url:f.url,stem:f.base+'-'+(f.index+1)})));
+              button.removeAttribute('data-resolve');
+            }
+          } catch (error) {
+            button.dataset.lookupError = error.code === 'rate' ? 'Rate limited by X' : 'Video lookup failed';
+          } finally { button.dispatchEvent(new Event('xmr-resolved')); }
+        });
+      }
+      actions.append(button);
+    }
+  }
+
   function tick() {
     if (!document.body) return;
+    if (gallery?.photo && handlePhoto(gallery)) return;
     const r = route();
     if (S.nativeHiddenFor && S.nativeHiddenFor !== location.pathname) S.nativeHiddenFor = null;
     let want = null;
-    if (gallery && gallery.booting && r && r.sn.toLowerCase() === gallery.lc) { place(gallery); return; }
     if (r && !S.nativeHiddenFor) {
       if (r.tab === 'media') want = r.sn;
       else if ((r.tab === 'photos' || r.tab === 'videos') &&
@@ -1622,6 +1989,7 @@ const SN_KEYS = ['screenName', 'screen_name', 'userScreenName'];
       else place(gallery);
     } else if (gallery) unmountGallery();
     if (r) injectMediaTab(r);
+    if (!gallery && !document.hidden) syncPostButtons();
   }
   for (const fn of ['pushState', 'replaceState']) {
     const orig = history[fn];

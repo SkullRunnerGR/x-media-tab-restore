@@ -79,3 +79,35 @@
 .xmr-originals::before{content:"";width:34px;height:20px;border-radius:20px;background:radial-gradient(circle at 10px 50%,white 6px,transparent 7px) var(--xmr-muted)}
 .xmr-originals[aria-checked=true]::before{background:radial-gradient(circle at 24px 50%,white 6px,transparent 7px) var(--xmr-accent)}
 .xmr-originals:focus-visible{outline:2px solid var(--xmr-accent);outline-offset:3px;border-radius:4px}
+
+/* Keep the action row stable while a multi-file post is downloading. */
+button.xmr-post-save {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 30px; height: 30px; margin: -5px 0 -5px 4px; padding: 0;
+  background: transparent; color: #788895; border: 0; border-radius: 50%; cursor: pointer;
+}
+button.xmr-post-save svg { width: 19px; height: 19px; pointer-events: none; }
+button.xmr-post-save:is(:hover,:focus-visible,:disabled) { color: #1d9bf0; background: #1d9bf01a; }
+button.xmr-post-save:disabled { cursor: progress; }
+button.xmr-post-save span:not(:empty) {
+  position: absolute; bottom: 100%; right: 0; white-space: nowrap; z-index: 3;
+  color: white; background: #253341; padding: 5px 9px; font: 500 13px/18px system-ui;
+  border-radius: 6px; pointer-events: none;
+}
+.xmr-options{align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
+.xmr-lb .xmr-lb-actions{flex:0 1 415px;justify-content:flex-end}
+.xmr-lb .xmr-btn{color:#fff;border:1px solid #536471;line-height:20px;text-align:center}
+.xmr-lb .xmr-btn:is(:hover,:focus-visible){background-color:#253341}
+.xmr-lb .xmr-react[data-action=liked][aria-pressed=true]{color:#ff609e;border-color:#f91880}
+.xmr-lb .xmr-react[data-action=saved][aria-pressed=true]{color:#65c6ff;border-color:#1d9bf0}
+.xmr-lb .xmr-react:disabled{opacity:.6;cursor:progress}
+.xmr-lb-text a{color:#57bdfc;text-decoration:none}
+.xmr-lb-text a:hover{text-decoration:underline}
+.xmr-lb-text{display:block;max-height:14vh;overflow:auto;overflow-wrap:anywhere;user-select:text}
+.xmr-action-msg:not(:empty){font-size:13px;margin-top:6px;color:#f9c572}
+@media(max-width:740px){
+  .xmr-lb-cap{flex-direction:column;align-items:stretch;gap:10px;padding:8px 12px 14px}
+  .xmr-lb .xmr-lb-actions{flex:auto;justify-content:center}
+  .xmr-lb .xmr-btn{padding:5px 9px;font-size:13px}
+}
+@media(max-width:420px){.xmr-originals{font-size:12px;gap:5px}}

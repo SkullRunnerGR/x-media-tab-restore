@@ -1,7 +1,15 @@
 // Keep rapid batches below Chrome's automatic download burst limit.
 let nextSave = 0;
 async function save({ url, filename }) {
-  const response = await fetch(url, { credentials: 'omit', redirect: 'error' });
+  const options = {credentials:'omit', redirect:'error', signal:AbortSignal.timeout(120000)};
+  let response = await fetch(url, options);
+  // Some X photos have a large rendition but no original.
+  if ([400,404].includes(response.status) && new URL(url).hostname === 'pbs.twimg.com') {
+    await response.body?.cancel();
+    const large = new URL(url);
+    large.searchParams.set('name','large');
+    response = await fetch(large, options);
+  }
   if (!response.ok) throw Error('Media unavailable');
   const mediaType = (response.headers.get('Content-Type') || '').split(';')[0].trim();
   if (!/^(image\/(jpeg|png|webp)|video\/mp4)$/i.test(mediaType)) {

@@ -5,7 +5,15 @@
 
 Browse photos, videos, GIFs and livestreams together in one gallery on X profiles. This Chrome extension brings back the classic **Media** tab alongside the separate Photos and Videos tabs. Download photos, videos and GIFs individually or in batches with filenames based on the creator, date and media number.
 
-[Download X Media Tab Restore v1.2.0](https://github.com/SkullRunnerGR/x-media-tab-restore/releases/download/v1.2.0/x-media-tab-restore-v1.2.0.zip)
+[Download X Media Tab Restore v1.3.2](x-media-tab-restore-v1.3.2.zip)
+
+## View photos and videos
+
+Turn on **X photo viewer** to open gallery photos directly in X’s native photo popup in the current tab. Use Back to return to your place in the gallery. If X does not open its popup, the extension displays the same photo in its viewer. Leave it off to browse with the extension’s viewer. **View photo on X** opens the selected photo, including the second or later image in a post. **Open post** takes you to the conversation.
+
+The extension starts at 25% volume and shares your volume and mute choices across X tabs, including the feed and gallery. Chrome stores these two settings locally in your browser profile and restores them after restart. GIFs stay silent. Click a caption mention to visit that profile. **Like** and **Bookmark** act on the displayed post using your X session. Click **Liked** or **Saved** to undo. If X does not expose or confirm an action, check the post on X.
+
+The gallery uses posts already loaded by X and fetches more as you scroll near the end. Use **Load more** when there are too few results to scroll. A page may contain no matches for a filter. If a request fails, **Retry** keeps the posts and your scroll position. If X signals a rate limit, wait until the displayed time before requesting another page.
 
 ## Original posts only
 
@@ -17,13 +25,14 @@ The switch starts off. Your browser remembers your choice across profiles on the
 
 ## Download media
 
+- **From a post** — Click the download arrow beside Share in For You, Following, profiles, search results or threads to save all available files in that post. Hover over the arrow to see the file count for multi-file posts. **Find video download** checks for a direct MP4 on click if X displayed the player without a file URL.
 - **One file** — Open a post, move to the photo, video or GIF you want, and click **Download**.
 - **Several files** — Click **Select**, choose posts or **Select all**, then click **Download (N)**. The number counts files. **Select all** covers the posts currently loaded. Scroll first to load more.
 - **One media type** — Choose a filter before selecting posts. For example, **Videos** skips photos in mixed posts. Changing filters clears the selection.
 
 Files use the creator's handle and the post's UTC date, for example `AtlasDemo-2026-09-10-2.jpg`. A single download uses the file's position in its post. A batch numbers files in gallery order, starting at 1 for each creator and date. Chrome keeps existing files and adds a suffix if a name is taken.
 
-The extension requests original photos and the highest-bitrate MP4 available from X. Animated GIFs are saved as MP4s. Livestreams and posts without a direct media file remain viewable but cannot be downloaded. **Queued** means the extension sent a download request to Chrome. Check Chrome's Downloads page for completion.
+The extension requests original photos and the highest-bitrate MP4 available from X. If an original photo is missing, the extension tries X’s large version. Animated GIFs are saved as MP4s. Livestreams and posts without a direct media file remain viewable but cannot be downloaded. **Queued** means the extension sent a download request to Chrome. Check Chrome's Downloads page for completion.
 
 ## Screenshots
 
