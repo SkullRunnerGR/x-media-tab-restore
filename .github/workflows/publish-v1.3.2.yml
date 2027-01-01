@@ -7,7 +7,7 @@ permissions:
   contents: write
 jobs:
   publish:
-    if: github.event.before == '3267124c11b900ee445ddc3365d445ff63986ac5'
+    if: github.event.before == '95fd1cd0c99219190ed398b6ff38861a5120e1c1'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -18,7 +18,7 @@ jobs:
         run: |
           set -eu
           file=x-media-tab-restore-v1.3.2.zip
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/$file?ref=3267124c11b900ee445ddc3365d445ff63986ac5" > "$file"
+          curl -fsSL "https://raw.githubusercontent.com/$GH_REPO/3267124c11b900ee445ddc3365d445ff63986ac5/$file" -o "$file"
           echo "40461b97c1eec776cae1bf68b20ca077e18eed9704c706643d42e9e3fd50ce3f  $file" | sha256sum --check
           cat > notes.md <<'END'
           ## What’s new since v1.2.0
